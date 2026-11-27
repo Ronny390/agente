@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Asistente Financiero ($ / Bs)</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #111a2e;
+      --surface-2: #17233c;
+      --border: #253454;
+      --text: #e6edf7;
+      --muted: #93a4c2;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 18px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 1.35rem; }
+    .subtitle { color: var(--muted); font-size: 0.85rem; }
+    .bcv-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    input, select, button {
+      font: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      padding: 8px 10px;
+    }
+    button {
+      background: var(--accent);
+      color: #061320;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.small { padding: 4px 8px; font-size: 0.8rem; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .kpi-label { color: var(--muted); font-size: 0.8rem; margin-bottom: 4px; }
+    .kpi-val { font-size: 1.4rem; font-weight: 700; }
+    .kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .ok { color: var(--green); }
+    .warn { color: var(--amber); }
+    .bad { color: var(--red); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1.2fr;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 860px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .tab-btn {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      font-size: 0.85rem;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #061320;
+      border-color: var(--accent);
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .form-grid .full { grid-column: 1 / -1; }
+    label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
+    .form-grid input, .form-grid select { width: 100%; }
+    .toast {
+      padding: 10px 12px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      display: none;
+      font-size: 0.9rem;
+    }
+    .toast.error { display: block; background: rgba(239, 68, 68, 0.16); border: 1px solid var(--red); color: #fecaca; }
+    .toast.success { display: block; background: rgba(34, 197, 94, 0.16); border: 1px solid var(--green); color: #bbf7d0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .account-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      gap: 8px;
+    }
+    .account-row:last-child { border-bottom: none; }
+    .bot-box {
+      background: #0a101d;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      white-space: pre-wrap;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.82rem;
+      min-height: 90px;
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Asistente Financiero Personal ($ / Bs)</h1>
+        <div class="subtitle">Cuentas reales, Cashea, préstamos, metas y capital Chpa</div>
+      </div>
+      <div class="bcv-box">
+        <span>Tasa BCV: <strong id="bcvDisplay">Sin definir</strong></span>
+        <input id="bcvInput" type="number" step="0.01" placeholder="Ej. 46.50" style="width: 110px;" />
+        <button onclick="saveBcvManual()">Guardar</button>
+        <button class="secondary" onclick="syncBcvApi()">API BCV</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast"></div>
+
+    <section class="kpis">
+      <div class="card">
+        <div class="kpi-label">Disponible Libre Real</div>
+        <div id="kpiRealFree" class="kpi-val">$0.00</div>
+        <div class="kpi-sub">Ya descontando Cashea, Casa, Metas y Pendientes</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Total Líquido en Cuentas</div>
+        <div id="kpiLiquid" class="kpi-val">$0.00</div>
+        <div id="kpiLiquidSub" class="kpi-sub">$0.00 efectivo · 0.00 Bs</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Deuda Cashea Pendiente</div>
+        <div id="kpiCashea" class="kpi-val warn">$0.00</div>
+        <div id="kpiCasheaSub" class="kpi-sub">0 cuotas activas</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Planificados + Casa + Metas</div>
+        <div id="kpiCommitted" class="kpi-val">$0.00</div>
+        <div id="kpiCommittedSub" class="kpi-sub">Reservado fuera de gastos libres</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Por Cobrar &amp; Chpa</div>
+        <div id="kpiReceivables" class="kpi-val">$0.00</div>
+        <div id="kpiChpaSub" class="kpi-sub">Capital Chpa: $0.00 · Stock: 0</div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-top:0;">Cuentas Reales</h3>
+        <div id="accountsList"></div>
+        <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+          <select id="adjAccount"></select>
+          <input id="adjBalance" type="number" step="0.01" placeholder="Saldo real actual" style="width:140px;" />
+          <button class="secondary" onclick="adjustBalance()">Fijar Saldo</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="tabs">
+          <button class="tab-btn active" onclick="showTab('expense', this)">Gasto</button>
+          <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
+          <button class="tab-btn" onclick="showTab('cashea', this)">Cashea</button>
+          <button class="tab-btn" onclick="showTab('planned', this)">Pendiente</button>
+          <button class="tab-btn" onclick="showTab('chpa', this)">Chpa</button>
+          <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
+          <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
+          <button class="tab-btn" onclick="showTab('bot', this)">Bot Telegram</button>
+        </div>
+
+        <div id="tab-expense" class="tab-pane">
+          <div class="form-grid">
+            <div>
+              <label>Cuenta que paga</label>
+              <select id="expAccount"></select>
+            </div>
+            <div>
+              <label>Moneda del precio</label>
+              <select id="expCurrency" onchange="updateConversionPreview()">
+                <option value="USD">Dólares ($)</option>
+                <option value="Bs">Bolívares (Bs)</option>
+              </select>
+            </div>
+            <div>
+              <label>Monto</label>
+              <input id="expAmount" type="number" step="0.01" placeholder="Ej. 3.50 o 60" oninput="updateConversionPreview()" />
+            </div>
+            <div>
+              <label>Categoría</label>
+              <select id="expCategory"></select>
+            </div>
+            <div class="full">
+              <label>Descripción</label>
+              <input id="expDesc" type="text" placeholder="Ej. Gasolina 7L, Caucho nuevo moto..." />
+            </div>
+            <div class="full" id="expPreview" style="font-size:0.8rem; color:var(--muted);"></div>
+            <div class="full">
+              <button onclick="submitExpense()">Registrar Gasto</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-income" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div>
+              <label>Cuenta que recibe</label>
+              <select id="incAccount"></select>
+            </div>
+            <div>
+              <label>Moneda recibida</label>
+              <select id="incCurrency">
+                <option value="Bs">Bolívares (Bs)</option>
+                <option value="USD">Dólares ($)</option>
+              </select>
+            </div>
+            <div>
+              <label>Monto</label>
+              <input id="incAmount" type="number" step="0.01" placeholder="Ej. 150 o 7500" />
+            </div>
+            <div>
+              <label>Tramo de Cobro (opcional)</label>
+              <select id="incSchedule">
+                <option value="">Sin reparto automático</option>
+                <option value="tramo_15_17">15 al 17 ($150 → aparta $50 Casa)</option>
+                <option value="tramo_21_24">21 al 24 ($250 → aparta $100 Casa)</option>
+                <option value="tramo_30_05">30 al 05 ($300 → aparta $75 Casa)</option>
+              </select>
+            </div>
+            <div class="full">
+              <label>Descripción</label>
+              <input id="incDesc" type="text" placeholder="Ej. Cobro quincena / Venta cachapas" />
+            </div>
+            <div class="full">
+              <label><input id="incIsChpa" type="checkbox" style="width:auto;" /> Es retorno de Chpa (descuenta capital pendiente antes de contar ganancia)</label>
+            </div>
+            <div class="full">
+              <button onclick="submitIncome()">Registrar Ingreso</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-cashea" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div class="full">
+              <label>Producto / Compra</label>
+              <input id="casDesc" type="text" placeholder="Ej. Colchón / Caucho moto" />
+            </div>
+            <div>
+              <label>Total Compra ($)</label>
+              <input id="casTotal" type="number" step="0.01" placeholder="100" />
+            </div>
+            <div>
+              <label>Inicial pagada hoy ($)</label>
+              <input id="casDown" type="number" step="0.01" placeholder="40" />
+            </div>
+            <div>
+              <label>Cuenta que paga inicial</label>
+              <select id="casAccount"></select>
+            </div>
+            <div>
+              <label>Cantidad de cuotas restantes</label>
+              <input id="casCount" type="number" value="3" />
+            </div>
+            <div>
+              <label>Categoría</label>
+              <select id="casCategory"></select>
+            </div>
+            <div>
+              <label>Primera cuota (fecha)</label>
+              <input id="casFirstDate" type="date" />
+            </div>
+            <div class="full">
+              <button onclick="submitCashea()">Registrar Compra Cashea</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-planned" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div class="full">
+              <label>Gasto pendiente por hacer</label>
+              <input id="planDesc" type="text" placeholder="Ej. Caucho nuevo + balanceo de moto" />
+            </div>
+            <div>
+              <label>Monto estimado ($)</label>
+              <input id="planAmount" type="number" step="0.01" placeholder="45" />
+            </div>
+            <div>
+              <label>Categoría</label>
+              <select id="planCategory"></select>
+            </div>
+            <div class="full">
+              <button onclick="submitPlanned()">Reservar Gasto Pendiente</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-chpa" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div>
+              <label>Cuenta que paga insumo</label>
+              <select id="chpaAccount"></select>
+            </div>
+            <div>
+              <label>Moneda</label>
+              <select id="chpaCurrency">
+                <option value="USD">Dólares ($)</option>
+                <option value="Bs">Bolívares (Bs)</option>
+              </select>
+            </div>
+            <div>
+              <label>Monto invertido</label>
+              <input id="chpaAmount" type="number" step="0.01" placeholder="25" />
+            </div>
+            <div>
+              <label>Stock agregado (potes)</label>
+              <input id="chpaStock" type="number" value="0" />
+            </div>
+            <div class="full">
+              <label>Descripción insumo</label>
+              <input id="chpaDesc" type="text" placeholder="Ej. Saco de jojoto" />
+            </div>
+            <div class="full">
+              <button onclick="submitChpa()">Registrar Capital en Chpa</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-loans" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div class="full">
+              <label>Persona (amigo/familiar)</label>
+              <input id="loanPerson" type="text" placeholder="Nombre" />
+            </div>
+            <div>
+              <label>Cuenta de donde sale</label>
+              <select id="loanAccount"></select>
+            </div>
+            <div>
+              <label>Moneda prestada</label>
+              <select id="loanCurrency">
+                <option value="Bs">Bolívares (Bs)</option>
+                <option value="USD">Dólares ($)</option>
+              </select>
+            </div>
+            <div>
+              <label>Monto prestado</label>
+              <input id="loanAmount" type="number" step="0.01" />
+            </div>
+            <div>
+              <label>Nota</label>
+              <input id="loanNote" type="text" placeholder="Ej. Pasaje / Emergencia" />
+            </div>
+            <div class="full">
+              <button onclick="submitLoan()">Registrar Préstamo Dado</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-goals" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div>
+              <label>Nueva Meta</label>
+              <input id="goalName" type="text" placeholder="Ej. Fondo de emergencia" />
+            </div>
+            <div>
+              <label>Objetivo ($)</label>
+              <input id="goalTarget" type="number" step="0.01" placeholder="200" />
+            </div>
+            <div class="full">
+              <button onclick="submitGoal()">Crear Meta</button>
+            </div>
+          </div>
+          <div id="goalsList" style="margin-top:12px;"></div>
+        </div>
+
+        <div id="tab-bot" class="tab-pane" style="display:none;">
+          <div class="bot-box" id="botReply">Prueba comandos tipo Telegram aquí. Ej: /ayuda o /saldo</div>
+          <div style="display:flex; gap:8px;">
+            <input id="botInput" type="text" placeholder="/gasto 3.50$ bdv gasolina moto" style="flex:1;" />
+            <button onclick="sendBotCmd()">Enviar</button>
+            <button class="secondary" onclick="loadCheckin()">Ver Check-in</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-top:0;">Cuotas Cashea Pendientes</h3>
+        <div id="casheaTable"></div>
+        <h3 style="margin-top:18px;">Gastos Planificados Pendientes</h3>
+        <div id="plannedTable"></div>
+        <h3 style="margin-top:18px;">Préstamos por Cobrar</h3>
+        <div id="loansTable"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Últimos Movimientos</h3>
+        <div id="txTable"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentData = null;
+    const CATEGORIES = [
+      'Casa', 'Moto / Gasolina', 'Comida', 'Personal / Salidas',
+      'Cuotas Cashea', 'Capital Chpa', 'Préstamos dados',
+      'Salud / Imprevistos', 'Suscripciones / Cloud'
+    ];
+
+    function showToast(msg, type) {
+      const el = document.getElementById('toast');
+      el.className = 'toast ' + type;
+      el.textContent = msg;
+      setTimeout(() => { el.style.display = 'none'; el.className = 'toast'; }, 4500);
+    }
+
+    async function api(url, method = 'GET', body = null) {
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : null
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error en la operación');
+      return data;
+    }
+
+    function showTab(name, btn) {
+      document.querySelectorAll('.tab-pane').forEach(p => p.style.display = 'none');
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).style.display = 'block';
+      btn.classList.add('active');
+    }
+
+    function populateSelectors(accounts) {
+      const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'casAccount', 'chpaAccount', 'loanAccount'];
+      for (const id of accSelectors) {
+        const el = document.getElementById(id);
+        const prev = el.value;
+        el.innerHTML = accounts.map(a => `<option value="${a.id}">${a.name} (${a.currency})</option>`).join('');
+        if (prev) el.value = prev;
+      }
+      ['expCategory', 'casCategory', 'planCategory'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el.options.length) {
+          el.innerHTML = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+        }
+      });
+    }
+
+    function updateConversionPreview() {
+      if (!currentData) return;
+      const rate = currentData.summary.bcvRate;
+      const amount = Number(document.getElementById('expAmount').value);
+      const currency = document.getElementById('expCurrency').value;
+      const accId = document.getElementById('expAccount').value;
+      const acc = currentData.summary.accounts.find(a => a.id === accId);
+      const el = document.getElementById('expPreview');
+      if (!amount || amount <= 0 || !acc) { el.textContent = ''; return; }
+      if (currency === 'USD' && acc.currency === 'Bs') {
+        el.textContent = rate > 0
+          ? `Al cambio BCV (${rate}): se descontarán ${(amount * rate).toFixed(2)} Bs de ${acc.name}.`
+          : 'Define la tasa BCV primero para convertir $ a Bs.';
+      } else if (currency === 'Bs' && acc.currency === 'USD') {
+        el.textContent = rate > 0
+          ? `Al cambio BCV (${rate}): equivale a $${(amount / rate).toFixed(2)} de ${acc.name}.`
+          : 'Define la tasa BCV primero para convertir Bs a $.';
+      } else {
+        el.textContent = `Pago directo: ${amount.toFixed(2)} ${acc.currency} en ${acc.name}.`;
+      }
+    }
+
+    function render(data) {
+      currentData = data;
+      const { state, summary } = data;
+      populateSelectors(summary.accounts);
+
+      document.getElementById('bcvDisplay').textContent = summary.bcvRate > 0 ? `${summary.bcvRate.toFixed(2)} Bs/$` : 'Sin definir';
+      const freeEl = document.getElementById('kpiRealFree');
+      freeEl.textContent = `$${summary.realAvailableUsd.toFixed(2)}`;
+      freeEl.className = 'kpi-val ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd === 0 ? 'warn' : 'bad'));
+
+      document.getElementById('kpiLiquid').textContent = `$${summary.totalLiquidUsdEquivalent.toFixed(2)}`;
+      document.getElementById('kpiLiquidSub').textContent = `$${summary.totalUsdCash.toFixed(2)} efectivo · ${summary.totalBs.toFixed(2)} Bs`;
+
+      document.getElementById('kpiCashea').textContent = `$${summary.casheaPendingUsd.toFixed(2)}`;
+      document.getElementById('kpiCasheaSub').textContent = `${summary.pendingInstallments.length} cuota(s) · ${summary.casheaPendingBs.toFixed(2)} Bs`;
+
+      document.getElementById('kpiCommitted').textContent = `$${(summary.plannedPendingUsd + summary.houseReservedUsd + summary.goalsSavedUsd).toFixed(2)}`;
+      document.getElementById('kpiCommittedSub').textContent = `Plan: $${summary.plannedPendingUsd.toFixed(2)} · Casa: $${summary.houseReservedUsd.toFixed(2)} · Metas: $${summary.goalsSavedUsd.toFixed(2)}`;
+
+      document.getElementById('kpiReceivables').textContent = `$${summary.receivablesUsd.toFixed(2)}`;
+      document.getElementById('kpiChpaSub').textContent = `Capital Chpa: $${summary.chpa.capitalInvestedPendingUsd.toFixed(2)} · Ganancia: $${summary.chpa.netProfitUsd.toFixed(2)} · Stock: ${summary.chpa.stockUnits}`;
+
+      document.getElementById('accountsList').innerHTML = summary.accounts.map(a => `
+        <div class="account-row">
+          <div>
+            <strong>${a.name}</strong>
+            <div style="font-size:0.78rem; color:var(--muted);">Moneda: ${a.currency}</div>
+          </div>
+          <div style="text-align:right;">
+            <div><strong>${a.balance.toFixed(2)} ${a.currency}</strong></div>
+            <div style="font-size:0.78rem; color:var(--muted);">≈ $${a.equivalentUsd.toFixed(2)}</div>
+          </div>
+        </div>
+      `).join('');
+
+      document.getElementById('casheaTable').innerHTML = summary.pendingInstallments.length === 0
+        ? '<div class="subtitle">Sin cuotas Cashea pendientes.</div>'
+        : `<table><tr><th>Compra</th><th>Vence</th><th>Monto</th><th></th></tr>${
+            summary.pendingInstallments.map(q => `
+              <tr>
+                <td>${q.debtDescription} (#${q.number})</td>
+                <td>${q.dueDate}</td>
+                <td>$${q.amountUsd.toFixed(2)}</td>
+                <td><button class="small" onclick="payCashea('${q.debtId}','${q.installmentId}')">Pagar</button></td>
+              </tr>
+            `).join('')
+          }</table>`;
+
+      document.getElementById('plannedTable').innerHTML = summary.pendingPlannedExpenses.length === 0
+        ? '<div class="subtitle">Sin gastos planificados pendientes.</div>'
+        : `<table><tr><th>Concepto</th><th>Categoría</th><th>Estimado</th></tr>${
+            summary.pendingPlannedExpenses.map(p => `
+              <tr><td>${p.description}</td><td>${p.category}</td><td>$${p.estimatedUsd.toFixed(2)}</td></tr>
+            `).join('')
+          }</table>`;
+
+      document.getElementById('loansTable').innerHTML = summary.openLoans.length === 0
+        ? '<div class="subtitle">Nadie te debe dinero ahora.</div>'
+        : `<table><tr><th>Persona</th><th>Debe</th><th></th></tr>${
+            summary.openLoans.map(l => `
+              <tr>
+                <td>${l.personName}</td>
+                <td>${l.remainingAccount.toFixed(2)} ${l.currency}</td>
+                <td><button class="small" onclick="repayLoan('${l.id}', '${l.currency}', ${l.remainingAccount})">Cobrar</button></td>
+              </tr>
+            `).join('')
+          }</table>`;
+
+      document.getElementById('goalsList').innerHTML = (state.goals || []).length === 0
+        ? '<div class="subtitle">Sin metas creadas.</div>'
+        : (state.goals || []).map(g => `
+            <div class="account-row">
+              <div><strong>${g.name}</strong> ($${g.savedUsd.toFixed(2)} / $${g.targetUsd.toFixed(2)})</div>
+              <button class="small" onclick="contributeGoal('${g.id}')">+ Aportar</button>
+            </div>
+          `).join('');
+
+      document.getElementById('txTable').innerHTML = (state.transactions || []).length === 0
+        ? '<div class="subtitle">Aún no hay movimientos registrados.</div>'
+        : `<table><tr><th>Fecha</th><th>Descripción</th><th>Cuenta</th><th>Monto</th></tr>${
+            (state.transactions || []).slice(0, 15).map(t => `
+              <tr>
+                <td>${t.date}</td>
+                <td>${t.description}<div class="subtitle">${t.category}</div></td>
+                <td>${t.accountName}</td>
+                <td class="${t.amountAccount >= 0 ? 'ok' : 'bad'}">${t.amountAccount >= 0 ? '+' : ''}${Number(t.amountAccount).toFixed(2)} ${t.currency}</td>
+              </tr>
+            `).join('')
+          }</table>`;
+    }
+
+    async function runAction(url, body, okMsg) {
+      try {
+        const data = await api(url, 'POST', body);
+        render(data);
+        if (okMsg) showToast(okMsg, 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function saveBcvManual() {
+      runAction('/api/bcv', { rate: document.getElementById('bcvInput').value }, 'Tasa BCV actualizada.');
+    }
+    function syncBcvApi() {
+      runAction('/api/bcv/sync', {}, 'Tasa BCV sincronizada desde API.');
+    }
+    function adjustBalance() {
+      runAction('/api/accounts/balance', {
+        accountId: document.getElementById('adjAccount').value,
+        balance: document.getElementById('adjBalance').value
+      }, 'Saldo actualizado.');
+    }
+    function submitExpense() {
+      runAction('/api/expense', {
+        accountId: document.getElementById('expAccount').value,
+        inputCurrency: document.getElementById('expCurrency').value,
+        amount: document.getElementById('expAmount').value,
+        category: document.getElementById('expCategory').value,
+        description: document.getElementById('expDesc').value
+      }, 'Gasto registrado.');
+    }
+    function submitIncome() {
+      runAction('/api/income', {
+        accountId: document.getElementById('incAccount').value,
+        inputCurrency: document.getElementById('incCurrency').value,
+        amount: document.getElementById('incAmount').value,
+        payScheduleId: document.getElementById('incSchedule').value || null,
+        description: document.getElementById('incDesc').value || 'Ingreso',
+        isChpaReturn: document.getElementById('incIsChpa').checked
+      }, 'Ingreso registrado.');
+    }
+    function submitCashea() {
+      runAction('/api/cashea', {
+        description: document.getElementById('casDesc').value,
+        totalUsd: document.getElementById('casTotal').value,
+        downPaymentUsd: document.getElementById('casDown').value,
+        downPaymentCurrency: 'USD',
+        accountId: document.getElementById('casAccount').value,
+        installmentsCount: document.getElementById('casCount').value,
+        category: document.getElementById('casCategory').value,
+        firstDueDate: document.getElementById('casFirstDate').value || undefined
+      }, 'Compra Cashea registrada.');
+    }
+    function payCashea(debtId, installmentId) {
+      const accountId = document.getElementById('adjAccount').value;
+      runAction('/api/cashea/pay', { debtId, installmentId, accountId }, 'Cuota Cashea pagada.');
+    }
+    function submitPlanned() {
+      runAction('/api/planned', {
+        description: document.getElementById('planDesc').value,
+        estimatedUsd: document.getElementById('planAmount').value,
+        category: document.getElementById('planCategory').value
+      }, 'Gasto pendiente reservado.');
+    }
+    function submitChpa() {
+      runAction('/api/chpa/invest', {
+        accountId: document.getElementById('chpaAccount').value,
+        inputCurrency: document.getElementById('chpaCurrency').value,
+        amount: document.getElementById('chpaAmount').value,
+        stockUnitsAdded: document.getElementById('chpaStock').value,
+        description: document.getElementById('chpaDesc').value || 'Inversión Chpa'
+      }, 'Capital invertido en Chpa.');
+    }
+    function submitLoan() {
+      runAction('/api/loans', {
+        personName: document.getElementById('loanPerson').value,
+        accountId: document.getElementById('loanAccount').value,
+        inputCurrency: document.getElementById('loanCurrency').value,
+        amount: document.getElementById('loanAmount').value,
+        note: document.getElementById('loanNote').value
+      }, 'Préstamo registrado.');
+    }
+    function repayLoan(loanId, currency, maxAmount) {
+      const val = prompt(`¿Cuánto te pagó en ${currency}?`, maxAmount);
+      if (!val) return;
+      const accountId = document.getElementById('adjAccount').value;
+      runAction('/api/loans/repay', { loanId, accountId, amount: val, inputCurrency: currency }, 'Cobro registrado.');
+    }
+    function submitGoal() {
+      runAction('/api/goals', {
+        name: document.getElementById('goalName').value,
+        targetUsd: document.getElementById('goalTarget').value
+      }, 'Meta creada.');
+    }
+    function contributeGoal(goalId) {
+      const val = prompt('¿Cuánto quieres apartar en $ para esta meta?', '10');
+      if (!val) return;
+      runAction('/api/goals/contribute', { goalId, amountUsd: val }, 'Aporte guardado en meta.');
+    }
+    async function sendBotCmd() {
+      try {
+        const text = document.getElementById('botInput').value;
+        const data = await api('/api/bot/command', 'POST', { text });
+        document.getElementById('botReply').textContent = data.reply;
+        render(data);
+      } catch (err) {
+        document.getElementById('botReply').textContent = '❌ ' + err.message;
+      }
+    }
+    async function loadCheckin() {
+      const data = await api('/api/bot/checkin');
+      document.getElementById('botReply').textContent = data.message;
+    }
+
+    api('/api/state').then(render).catch(err => showToast(err.message, 'error'));
+  </script>
+</body>
+</html>

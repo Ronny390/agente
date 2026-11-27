@@ -1,0 +1,14 @@
+{
+  "name": "asistente-financiero",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Asistente financiero personal bimoneda ($ / Bs) con control de cuentas, Cashea, préstamos, metas, capital Chpa, panel web y base para bot de Telegram.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node tests/financeEngine.test.js && node tests/server.test.js"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

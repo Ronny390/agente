@@ -1,0 +1,205 @@
+const assert = require('assert');
+const engine = require('../src/core/financeEngine');
+const { handleBotCommand } = require('../src/bot/commandParser');
+const { buildDailyCheckInMessage } = require('../src/bot/telegramScaffold');
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`✅ ${name}`);
+  } catch (err) {
+    console.error(`❌ ${name}`);
+    throw err;
+  }
+}
+
+test('Bloquea gasto en Efectivo $ si solo tienes Bs en Banco de Venezuela', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 5000 });
+
+  assert.throws(
+    () => engine.recordExpense(state, {
+      accountId: 'efectivo_usd',
+      amount: 10,
+      inputCurrency: 'USD',
+      category: 'Comida',
+      description: 'Almuerzo'
+    }),
+    (err) => err.code === 'INSUFFICIENT_FUNDS'
+  );
+});
+
+test('Convierte gasto cotizado en $ pagado en Bs desde BDV usando tasa BCV', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 5000 });
+
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 60,
+    inputCurrency: 'USD',
+    category: 'Moto / Gasolina',
+    description: 'Caucho nuevo moto'
+  });
+
+  const bdv = state.accounts.find(a => a.id === 'bdv_bs');
+  assert.strictEqual(bdv.balance, 2000);
+  assert.strictEqual(state.transactions[0].amountBs, 3000);
+  assert.strictEqual(state.transactions[0].amountUsd, 60);
+  assert.strictEqual(state.transactions[0].bcvRateUsed, 50);
+});
+
+test('Ingreso por tramo aparta Aporte a la Casa y gasto de Casa lo descuenta', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.recordIncome(state, {
+    accountId: 'bdv_bs',
+    amount: 150,
+    inputCurrency: 'USD',
+    payScheduleId: 'tramo_15_17',
+    description: 'Quincena 15'
+  });
+
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.houseReservedUsd, 50);
+  assert.strictEqual(summary.realAvailableUsd, 100);
+
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 30,
+    inputCurrency: 'USD',
+    category: 'Casa',
+    description: 'Mercado casa'
+  });
+
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.houseReservedUsd, 20);
+  assert.strictEqual(summary.realAvailableUsd, 100);
+});
+
+test('Compra con Cashea descuenta inicial, programa cuotas y permite pagar una cuota', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 150 });
+
+  state = engine.recordCasheaPurchase(state, {
+    description: 'Colchón',
+    category: 'Casa',
+    totalUsd: 100,
+    downPaymentUsd: 40,
+    accountId: 'efectivo_usd',
+    installmentsCount: 3,
+    firstDueDate: '2026-12-10',
+    date: '2026-11-27'
+  });
+
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalUsdCash, 110);
+  assert.strictEqual(summary.casheaPendingUsd, 60);
+  assert.strictEqual(summary.pendingInstallments.length, 3);
+  assert.strictEqual(summary.realAvailableUsd, 50);
+
+  const first = summary.pendingInstallments[0];
+  state = engine.payCasheaInstallment(state, {
+    debtId: first.debtId,
+    installmentId: first.installmentId,
+    accountId: 'efectivo_usd',
+    date: '2026-12-10'
+  });
+
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalUsdCash, 90);
+  assert.strictEqual(summary.casheaPendingUsd, 40);
+  assert.strictEqual(summary.realAvailableUsd, 50);
+});
+
+test('Gasto pendiente (caucho + balanceo) reduce disponible real sin sacar dinero del banco aún', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 5000 }); // $100
+
+  state = engine.addPlannedExpense(state, {
+    description: 'Caucho nuevo moto y balanceo',
+    estimatedUsd: 45,
+    category: 'Moto / Gasolina'
+  });
+
+  const summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalBs, 5000);
+  assert.strictEqual(summary.plannedPendingUsd, 45);
+  assert.strictEqual(summary.realAvailableUsd, 55);
+});
+
+test('Ciclo Chpa: separa capital invertido ($25 jojoto) de ganancia real ($15)', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 50 });
+
+  state = engine.recordChpaInvestment(state, {
+    accountId: 'efectivo_usd',
+    amount: 25,
+    inputCurrency: 'USD',
+    description: 'Saco de jojoto',
+    stockUnitsAdded: 20
+  });
+
+  assert.strictEqual(state.chpa.capitalInvestedPendingUsd, 25);
+  assert.strictEqual(state.chpa.stockUnits, 20);
+  assert.strictEqual(state.chpa.netProfitUsd, 0);
+
+  state = engine.recordIncome(state, {
+    accountId: 'efectivo_usd',
+    amount: 40,
+    inputCurrency: 'USD',
+    isChpaReturn: true,
+    description: 'Venta lote cachapas'
+  });
+
+  assert.strictEqual(state.chpa.capitalInvestedPendingUsd, 0);
+  assert.strictEqual(state.chpa.totalRecoveredUsd, 25);
+  assert.strictEqual(state.chpa.netProfitUsd, 15);
+});
+
+test('Préstamos a familia/amigos registran cuenta por cobrar y validan abonos', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 2500 }); // $50
+
+  state = engine.recordLoan(state, {
+    personName: 'Carlos',
+    accountId: 'bdv_bs',
+    amount: 1000,
+    inputCurrency: 'Bs',
+    note: 'Pasaje'
+  });
+
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalBs, 1500);
+  assert.strictEqual(summary.receivablesUsd, 20);
+
+  const loanId = summary.openLoans[0].id;
+  assert.throws(
+    () => engine.recordLoanRepayment(state, { loanId, accountId: 'bdv_bs', amount: 1500, inputCurrency: 'Bs' }),
+    (err) => err.code === 'OVERPAYMENT'
+  );
+
+  state = engine.recordLoanRepayment(state, { loanId, accountId: 'bdv_bs', amount: 1000, inputCurrency: 'Bs' });
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalBs, 2500);
+  assert.strictEqual(summary.receivablesUsd, 0);
+});
+
+test('Parser de comandos tipo Telegram ejecuta /tasa, /gasto y genera check-in', () => {
+  let state = engine.createDefaultLedger();
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 1000 });
+
+  let res = handleBotCommand(state, '/tasa 50');
+  state = res.state;
+  assert.strictEqual(state.bcvRate, 50);
+
+  res = handleBotCommand(state, '/gasto 3.50$ bdv gasolina moto');
+  state = res.state;
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 825);
+
+  const checkin = buildDailyCheckInMessage(state, '2026-11-15');
+  assert.ok(checkin.includes('ventana de cobro (15–17)'));
+  assert.ok(checkin.includes('Disponible libre real'));
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/8).`);
