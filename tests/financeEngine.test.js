@@ -202,4 +202,80 @@ test('Parser de comandos tipo Telegram ejecuta /tasa, /gasto y genera check-in',
   assert.ok(checkin.includes('Disponible libre real'));
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/8).`);
+test('Parsea correctamente formatos venezolanos (130.000,00) y decimales (3.50 / 3,50)', () => {
+  assert.strictEqual(engine.parseMoney('130.000,00'), 130000);
+  assert.strictEqual(engine.parseMoney('130000,00'), 130000);
+  assert.strictEqual(engine.parseMoney('130.000'), 130000);
+  assert.strictEqual(engine.parseMoney('3.50'), 3.5);
+  assert.strictEqual(engine.parseMoney('3,50'), 3.5);
+
+  let state = engine.createDefaultLedger({ bcvRate: '46,50' });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: '130.000,00' });
+  assert.strictEqual(state.bcvRate, 46.5);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 130000);
+});
+
+test('Conciliacion bancaria registra descuadre cuando falta dinero y sobrante cuando hay de mas', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 10000 });
+
+  state = engine.reconcileAccount(state, {
+    accountId: 'bdv_bs',
+    realBalance: 8500,
+    note: 'Gasto olvidado en la calle'
+  });
+
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 8500);
+  assert.strictEqual(state.transactions[0].type, 'reconcile_loss');
+  assert.strictEqual(state.transactions[0].amountAccount, -1500);
+  assert.strictEqual(state.transactions[0].amountUsd, 30);
+});
+
+test('Anular movimiento erróneo revierte el saldo exacto y protege contra saldo negativo', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.recordIncome(state, {
+    accountId: 'bdv_bs',
+    amount: 5000,
+    inputCurrency: 'Bs',
+    description: 'Ingreso prueba'
+  });
+  const incomeTxId = state.transactions[0].id;
+
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 500,
+    inputCurrency: 'Bs',
+    category: 'Otros / Antojos',
+    description: 'Jugo y caramelo'
+  });
+  const expenseTxId = state.transactions[0].id;
+
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 4500);
+
+  // Anular el ingreso ahora fallaría porque ya gastó 500 Bs
+  assert.throws(
+    () => engine.deleteTransaction(state, incomeTxId),
+    (err) => err.code === 'INSUFFICIENT_FUNDS'
+  );
+
+  // Anular el gasto devuelve los 500 Bs
+  state = engine.deleteTransaction(state, expenseTxId);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 5000);
+});
+
+test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 5000 });
+
+  let res = handleBotCommand(state, '/gasto 500bs bdv jugo y caramelo');
+  state = res.state;
+  assert.strictEqual(state.transactions[0].category, 'Otros / Antojos');
+
+  res = handleBotCommand(state, 'cuanto tengo');
+  assert.ok(res.reply.includes('Disponible libre real'));
+
+  res = handleBotCommand(state, 'como va cachapa');
+  assert.ok(res.reply.includes('Cachapa'));
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/12).`);

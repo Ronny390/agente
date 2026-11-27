@@ -37,7 +37,7 @@ function formatSummaryText(summary) {
   lines.push(`✅ *Disponible libre real:* $${summary.realAvailableUsd}`);
   lines.push('');
   lines.push(`🤝 Te deben (préstamos): ~$${summary.receivablesUsd}`);
-  lines.push(`🌽 Capital en Chpa por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia: $${summary.chpa.netProfitUsd}`);
+  lines.push(`🌽 Capital en Cachapa por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia: $${summary.chpa.netProfitUsd}`);
 
   return lines.join('\n');
 }
@@ -46,8 +46,8 @@ function parseAmountToken(raw) {
   const clean = String(raw || '').trim().toUpperCase();
   const isBs = clean.endsWith('BS');
   const isUsd = clean.endsWith('$') || clean.endsWith('USD');
-  const numStr = clean.replace(/(BS|USD|\$)$/g, '').replace(',', '.');
-  const amount = Number(numStr);
+  const numStr = clean.replace(/(BS|USD|\$)$/g, '');
+  const amount = engine.parseMoney(numStr);
   return {
     amount,
     inputCurrency: isBs ? 'Bs' : (isUsd ? 'USD' : null)
@@ -58,44 +58,97 @@ function guessCategory(text) {
   const t = String(text || '').toLowerCase();
   if (/(gasolina|caucho|moto|aceite|balanceo|taller)/.test(t)) return 'Moto / Gasolina';
   if (/(casa|mercado|luz|agua|internet|alquiler)/.test(t)) return 'Casa';
+  if (/(jugo|caramelo|chucheria|chucher[ií]a|refresco|helado|dulce)/.test(t)) return 'Otros / Antojos';
   if (/(comida|almuerzo|cena|desayuno|pan|cafe|café)/.test(t)) return 'Comida';
   if (/(farmacia|medico|médico|medicina|salud)/.test(t)) return 'Salud / Imprevistos';
   if (/(nube|servidor|claude|gemini|hosting|suscripci)/.test(t)) return 'Suscripciones / Cloud';
   return 'Personal / Salidas';
 }
 
+function handleNaturalQuery(state, text) {
+  const lower = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const summary = engine.getFinancialSummary(state);
+
+  if (/(ayuda|comandos|que puedes hacer)/.test(lower)) {
+    return {
+      state,
+      reply: [
+        'Puedes escribir preguntas directas (sin /) o usar comandos:',
+        '• "cuanto tengo" o /saldo',
+        '• "cuanto debo en cashea"',
+        '• "como va cachapa"',
+        '• "quien me debe"',
+        '• /tasa 46,50 — Actualizar tasa BCV',
+        '• /gasto 3.50$ bdv gasolina — Registrar gasto',
+        '• /gasto 500bs bdv jugo y caramelo — Gasto en Bs',
+        '• /ingreso 150$ bdv tramo_15_17 — Registrar cobro',
+        '• /cachapa 25$ bdv saco de jojoto — Invertir en Cachapa',
+        '• /preste 10$ efectivo Pedro — Registrar préstamo dado'
+      ].join('\n')
+    };
+  }
+
+  if (/(cashea|cuota|debo|deuda)/.test(lower)) {
+    if (summary.pendingInstallments.length === 0) {
+      return { state, reply: '✅ No tienes cuotas de Cashea pendientes.' };
+    }
+    const list = summary.pendingInstallments
+      .slice(0, 5)
+      .map(q => `• ${q.dueDate}: ${q.debtDescription} (#${q.number}) → $${q.amountUsd}`)
+      .join('\n');
+    return {
+      state,
+      reply: `🧾 Deuda Cashea pendiente: $${summary.casheaPendingUsd} (${summary.casheaPendingBs} Bs).\n${list}`
+    };
+  }
+
+  if (/(cachapa|chpa|jojoto|ganancia)/.test(lower)) {
+    return {
+      state,
+      reply: `🌽 Cachapa → Capital por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia neta: $${summary.chpa.netProfitUsd} | Stock: ${summary.chpa.stockUnits}`
+    };
+  }
+
+  if (/(quien me debe|prestamo|cobrar)/.test(lower)) {
+    if (summary.openLoans.length === 0) {
+      return { state, reply: '🤝 Nadie te debe dinero en este momento.' };
+    }
+    const list = summary.openLoans
+      .map(l => `• ${l.personName}: ${l.remainingAccount} ${l.currency}`)
+      .join('\n');
+    return { state, reply: `🤝 Cuentas por cobrar (~$${summary.receivablesUsd}):\n${list}` };
+  }
+
+  if (/(saldo|cuanto tengo|disponible|banco|resumen|libre)/.test(lower)) {
+    return { state, reply: formatSummaryText(summary) };
+  }
+
+  return null;
+}
+
 /**
- * Procesa comandos rápidos estilo Telegram contra el motor determinista.
- * Ejemplos:
- *  /saldo
- *  /tasa 46.50
- *  /gasto 3.50$ bdv gasolina moto
- *  /gasto 250bs bdv almuerzo
- *  /chpa 25$ bdv saco de jojoto
- *  /preste 10$ efectivo Pedro
+ * Procesa comandos rápidos estilo Telegram y consultas directas contra el motor determinista.
  */
 function handleBotCommand(state, rawText) {
   const text = String(rawText || '').trim();
   if (!text) {
-    return { state, reply: 'Escribe un comando. Usa /ayuda para ver ejemplos.' };
+    return { state, reply: 'Escribe una pregunta (ej. "cuanto tengo") o un comando (/ayuda).' };
+  }
+
+  if (!text.startsWith('/')) {
+    const natural = handleNaturalQuery(state, text);
+    if (natural) return natural;
+    return {
+      state,
+      reply: 'Para registrar movimientos usa / (ej: /gasto 500bs bdv jugo). Para consultar escribe "cuanto tengo", "cashea", "cachapa" o /ayuda.'
+    };
   }
 
   const parts = text.split(/\s+/);
   const cmd = parts[0].toLowerCase();
 
   if (cmd === '/ayuda' || cmd === '/start' || cmd === '/help') {
-    return {
-      state,
-      reply: [
-        'Comandos disponibles:',
-        '• /saldo — Ver cuentas, Cashea, Chpa y disponible real',
-        '• /tasa 46.50 — Actualizar tasa BCV',
-        '• /gasto 3.50$ bdv gasolina — Registrar gasto (en $ o Bs)',
-        '• /ingreso 150$ bdv tramo_15_17 — Registrar cobro',
-        '• /chpa 25$ bdv saco de jojoto — Invertir capital en Chpa',
-        '• /preste 10$ efectivo Pedro — Registrar préstamo dado'
-      ].join('\n')
-    };
+    return handleNaturalQuery(state, 'ayuda');
   }
 
   if (cmd === '/saldo') {
@@ -103,7 +156,7 @@ function handleBotCommand(state, rawText) {
   }
 
   if (cmd === '/tasa') {
-    const rate = Number(String(parts[1] || '').replace(',', '.'));
+    const rate = engine.parseMoney(parts[1]);
     const next = engine.setBcvRate(state, rate, 'telegram_manual');
     return { state: next, reply: `✅ Tasa BCV actualizada a ${next.bcvRate} Bs/$.` };
   }
@@ -152,13 +205,13 @@ function handleBotCommand(state, rawText) {
     };
   }
 
-  if (cmd === '/chpa') {
+  if (cmd === '/cachapa' || cmd === '/chpa') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
     const accountId = resolveAccountAlias(parts[2]);
     if (!accountId) {
       return { state, reply: 'Indica la cuenta después del monto: efectivo, bdv, banesco o mercantil.' };
     }
-    const desc = parts.slice(3).join(' ').trim() || 'Inversión capital Chpa';
+    const desc = parts.slice(3).join(' ').trim() || 'Inversión capital Cachapa';
     const next = engine.recordChpaInvestment(state, {
       accountId,
       amount,
@@ -168,7 +221,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `🌽 Capital invertido en Chpa registrado.\nCapital pendiente por recuperar en Chpa: $${summary.chpa.capitalInvestedPendingUsd}.`
+      reply: `🌽 Capital invertido en Cachapa registrado.\nCapital pendiente por recuperar: $${summary.chpa.capitalInvestedPendingUsd}.`
     };
   }
 

@@ -6,6 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "bot": "node src/bot/runPolling.js",
     "test": "node tests/financeEngine.test.js && node tests/server.test.js"
   },
   "engines": {

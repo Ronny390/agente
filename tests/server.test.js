@@ -4,6 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createRequestHandler } = require('../src/server');
+const { loadEnvFile } = require('../src/config/env');
+const { isAuthorizedChat } = require('../src/bot/runPolling');
 
 async function invoke(handler, method, url, body = null) {
   const req = new PassThrough();
@@ -73,7 +75,17 @@ async function run() {
     assert.ok(botData.reply.includes('Gasto registrado'));
     assert.strictEqual(botData.summary.totalBs, 4825);
 
-    console.log('✅ Pruebas del servidor y vista web (in-process) pasaron correctamente.');
+    const envFile = path.join(tmpDir, '.env');
+    fs.writeFileSync(envFile, 'TEST_TOKEN_KEY="abc123"\nTEST_CHAT_ID=999888\n', 'utf8');
+    const loaded = loadEnvFile(envFile);
+    assert.strictEqual(loaded.TEST_TOKEN_KEY, 'abc123');
+    assert.strictEqual(loaded.TEST_CHAT_ID, '999888');
+
+    assert.strictEqual(isAuthorizedChat(999888, '999888'), true);
+    assert.strictEqual(isAuthorizedChat(111222, '999888'), false);
+    assert.strictEqual(isAuthorizedChat(111222, ''), true);
+
+    console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

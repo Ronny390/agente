@@ -8,9 +8,10 @@ const CATEGORIES = [
   'Casa',
   'Moto / Gasolina',
   'Comida',
+  'Otros / Antojos',
   'Personal / Salidas',
   'Cuotas Cashea',
-  'Capital Chpa',
+  'Capital Cachapa',
   'Préstamos dados',
   'Salud / Imprevistos',
   'Suscripciones / Cloud'
@@ -48,8 +49,35 @@ function addDaysISO(dateStr, days) {
   return dt.toISOString().slice(0, 10);
 }
 
+function parseMoney(value) {
+  if (typeof value === 'number') return value;
+  const raw = String(value == null ? '' : value).trim().replace(/\s+/g, '');
+  if (!raw) return NaN;
+
+  let normalized = raw;
+  const hasDot = raw.includes('.');
+  const hasComma = raw.includes(',');
+
+  if (hasDot && hasComma) {
+    if (raw.lastIndexOf(',') > raw.lastIndexOf('.')) {
+      normalized = raw.replace(/\./g, '').replace(',', '.');
+    } else {
+      normalized = raw.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    const commaCount = (raw.match(/,/g) || []).length;
+    normalized = commaCount > 1 ? raw.replace(/,/g, '') : raw.replace(',', '.');
+  } else if (hasDot) {
+    if (/^-?\d{1,3}(\.\d{3})+$/.test(raw)) {
+      normalized = raw.replace(/\./g, '');
+    }
+  }
+
+  return Number(normalized);
+}
+
 function assertPositiveAmount(amount, fieldName = 'monto') {
-  const num = Number(amount);
+  const num = parseMoney(amount);
   if (!Number.isFinite(num) || num <= 0) {
     const err = new Error(`El ${fieldName} debe ser un número mayor a 0.`);
     err.code = 'INVALID_AMOUNT';
@@ -59,7 +87,7 @@ function assertPositiveAmount(amount, fieldName = 'monto') {
 }
 
 function assertValidRate(bcvRate) {
-  const rate = Number(bcvRate);
+  const rate = parseMoney(bcvRate);
   if (!Number.isFinite(rate) || rate <= 0) {
     const err = new Error('La tasa BCV debe ser mayor a 0 antes de operar entre $ y Bs.');
     err.code = 'INVALID_BCV_RATE';
@@ -187,7 +215,7 @@ function setBcvRate(state, newRate, source = 'manual') {
  * Establece o ajusta el saldo inicial de una cuenta (ej. al arrancar la app).
  */
 function setAccountInitialBalance(state, { accountId, balance, date }) {
-  const num = Number(balance);
+  const num = parseMoney(balance);
   if (!Number.isFinite(num) || num < 0) {
     const err = new Error('El saldo inicial debe ser mayor o igual a 0.');
     err.code = 'INVALID_AMOUNT';
@@ -220,7 +248,63 @@ function setAccountInitialBalance(state, { accountId, balance, date }) {
 }
 
 /**
- * Registra un ingreso (salario, cobro por tramo, venta de Chpa u otro).
+ * Concilia una cuenta contra el saldo real del banco/efectivo.
+ * Si falta dinero (gasto olvidado o pérdida), registra el descuadre explícitamente.
+ */
+function reconcileAccount(state, { accountId, realBalance, note = '', date }) {
+  const num = parseMoney(realBalance);
+  if (!Number.isFinite(num) || num < 0) {
+    const err = new Error('El saldo real del banco debe ser mayor o igual a 0.');
+    err.code = 'INVALID_AMOUNT';
+    throw err;
+  }
+
+  const next = cloneState(state);
+  const account = findAccount(next, accountId);
+  const target = round2(num);
+  const current = round2(account.balance);
+  const diff = round2(target - current);
+
+  if (diff === 0) {
+    return next;
+  }
+
+  account.balance = target;
+  const isLoss = diff < 0;
+  const absDiff = round2(Math.abs(diff));
+  const rate = Number(next.bcvRate) > 0 ? round2(next.bcvRate) : 0;
+  const amountUsd = account.currency === 'USD'
+    ? absDiff
+    : (rate > 0 ? round2(absDiff / rate) : 0);
+  const amountBs = account.currency === 'Bs'
+    ? absDiff
+    : (rate > 0 ? round2(absDiff * rate) : 0);
+
+  const cleanNote = String(note || '').trim();
+  const defaultDesc = isLoss
+    ? `Descuadre / Gasto no recordado en ${account.name}`
+    : `Sobrante / Ingreso no recordado en ${account.name}`;
+
+  next.transactions.unshift({
+    id: createId('tx'),
+    type: isLoss ? 'reconcile_loss' : 'reconcile_gain',
+    date: date || todayISO(),
+    accountId: account.id,
+    accountName: account.name,
+    currency: account.currency,
+    amountAccount: diff,
+    amountUsd,
+    amountBs,
+    bcvRateUsed: rate,
+    category: isLoss ? 'Descuadre / Faltante' : 'Ajuste / Sobrante',
+    description: cleanNote || defaultDesc,
+    createdAt: new Date().toISOString()
+  });
+
+  return next;
+}
+/**
+ * Registra un ingreso (salario, cobro por tramo, venta de Cachapa u otro).
  */
 function recordIncome(state, payload) {
   const {
@@ -278,7 +362,7 @@ function recordIncome(state, payload) {
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
     bcvRateUsed: conv.bcvRateUsed,
-    category: isChpaReturn ? 'Retorno Chpa' : 'Ingreso',
+    category: isChpaReturn ? 'Retorno Cachapa' : 'Ingreso',
     description,
     meta: {
       payScheduleId,
@@ -324,8 +408,10 @@ function recordExpense(state, payload) {
 
   debitAccount(account, conv.amountAccount);
 
+  let houseDeductedUsd = 0;
   if (category === 'Casa' && next.houseReservedUsd > 0) {
-    next.houseReservedUsd = round2(Math.max(0, next.houseReservedUsd - conv.amountUsd));
+    houseDeductedUsd = Math.min(next.houseReservedUsd, conv.amountUsd);
+    next.houseReservedUsd = round2(Math.max(0, next.houseReservedUsd - houseDeductedUsd));
   }
 
   if (plannedExpenseId) {
@@ -350,6 +436,7 @@ function recordExpense(state, payload) {
     bcvRateUsed: conv.bcvRateUsed,
     category,
     description: String(description).trim(),
+    meta: { houseDeductedUsd },
     createdAt: new Date().toISOString()
   });
 
@@ -382,7 +469,7 @@ function recordCasheaPurchase(state, payload) {
   }
 
   const total = assertPositiveAmount(totalUsd, 'total de compra');
-  const down = Number(downPaymentUsd);
+  const down = parseMoney(downPaymentUsd);
   if (!Number.isFinite(down) || down < 0 || down > total) {
     const err = new Error('La inicial de Cashea debe ser entre 0 y el total de la compra.');
     err.code = 'INVALID_DOWN_PAYMENT';
@@ -599,7 +686,7 @@ function addPlannedExpense(state, { description, estimatedUsd, category = 'Moto 
 /**
  * Registra capital que sale de tu sueldo/cuentas para insumos de Chpa (ej. saco de jojoto $25).
  */
-function recordChpaInvestment(state, { accountId, amount, inputCurrency, description = 'Compra de insumo Chpa', stockUnitsAdded = 0, date }) {
+function recordChpaInvestment(state, { accountId, amount, inputCurrency, description = 'Compra de insumo Cachapa', stockUnitsAdded = 0, date }) {
   const next = cloneState(state);
   const account = findAccount(next, accountId);
   const effectiveCurrency = inputCurrency || account.currency;
@@ -612,10 +699,11 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
 
   debitAccount(account, conv.amountAccount);
 
+  const addedUnits = Number(stockUnitsAdded) > 0 ? parseInt(stockUnitsAdded, 10) : 0;
   next.chpa.capitalInvestedPendingUsd = round2(next.chpa.capitalInvestedPendingUsd + conv.amountUsd);
   next.chpa.totalInvestedUsd = round2(next.chpa.totalInvestedUsd + conv.amountUsd);
-  if (Number(stockUnitsAdded) > 0) {
-    next.chpa.stockUnits += parseInt(stockUnitsAdded, 10);
+  if (addedUnits > 0) {
+    next.chpa.stockUnits += addedUnits;
   }
 
   next.transactions.unshift({
@@ -630,8 +718,9 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
     bcvRateUsed: conv.bcvRateUsed,
-    category: 'Capital Chpa',
+    category: 'Capital Cachapa',
     description,
+    meta: { stockUnitsAdded: addedUnits },
     createdAt: new Date().toISOString()
   });
 
@@ -888,13 +977,89 @@ function getFinancialSummary(state) {
   };
 }
 
+/**
+ * Anula y elimina un movimiento erróneo, revirtiendo su impacto exacto en la cuenta.
+ */
+function deleteTransaction(state, transactionId) {
+  const next = cloneState(state);
+  const idx = (next.transactions || []).findIndex(t => t.id === transactionId);
+  if (idx === -1) {
+    const err = new Error('Movimiento no encontrado.');
+    err.code = 'TX_NOT_FOUND';
+    throw err;
+  }
+
+  const tx = next.transactions[idx];
+  const reversibleTypes = new Set([
+    'expense',
+    'income',
+    'chpa_income',
+    'chpa_investment',
+    'reconcile_loss',
+    'reconcile_gain',
+    'balance_adjustment'
+  ]);
+
+  if (!reversibleTypes.has(tx.type)) {
+    const err = new Error(
+      'Este movimiento pertenece a Cashea o un Préstamo con historial propio; no se puede borrar directo para evitar descuadres.'
+    );
+    err.code = 'REVERT_NOT_SUPPORTED';
+    throw err;
+  }
+
+  const account = findAccount(next, tx.accountId);
+  const reversedBalance = round2(account.balance - Number(tx.amountAccount || 0));
+  if (reversedBalance < 0) {
+    const err = new Error(
+      `No se puede anular este movimiento porque ${account.name} quedaría con saldo negativo (${reversedBalance} ${account.currency}).`
+    );
+    err.code = 'INSUFFICIENT_FUNDS';
+    throw err;
+  }
+
+  account.balance = reversedBalance;
+
+  if (tx.type === 'expense' && tx.meta && tx.meta.houseDeductedUsd > 0) {
+    next.houseReservedUsd = round2(next.houseReservedUsd + tx.meta.houseDeductedUsd);
+  }
+
+  if ((tx.type === 'income' || tx.type === 'chpa_income') && tx.meta) {
+    if (tx.meta.houseReservedAdded > 0) {
+      next.houseReservedUsd = round2(Math.max(0, next.houseReservedUsd - tx.meta.houseReservedAdded));
+    }
+    if (tx.type === 'chpa_income') {
+      const rec = Number(tx.meta.chpaCapitalRecoveredUsd) || 0;
+      const prof = Number(tx.meta.chpaProfitUsd) || 0;
+      next.chpa.capitalInvestedPendingUsd = round2(next.chpa.capitalInvestedPendingUsd + rec);
+      next.chpa.totalRecoveredUsd = round2(Math.max(0, next.chpa.totalRecoveredUsd - rec));
+      next.chpa.netProfitUsd = round2(next.chpa.netProfitUsd - prof);
+    }
+  }
+
+  if (tx.type === 'chpa_investment') {
+    next.chpa.capitalInvestedPendingUsd = round2(Math.max(0, next.chpa.capitalInvestedPendingUsd - tx.amountUsd));
+    next.chpa.totalInvestedUsd = round2(Math.max(0, next.chpa.totalInvestedUsd - tx.amountUsd));
+    const units = tx.meta && Number(tx.meta.stockUnitsAdded) > 0 ? tx.meta.stockUnitsAdded : 0;
+    if (units > 0) {
+      next.chpa.stockUnits = Math.max(0, next.chpa.stockUnits - units);
+    }
+  }
+
+  next.transactions.splice(idx, 1);
+  return next;
+}
+
 module.exports = {
   CATEGORIES,
   DEFAULT_PAY_SCHEDULE,
   round2,
+  parseMoney,
   createDefaultLedger,
   setBcvRate,
   setAccountInitialBalance,
+  reconcileAccount,
+  deleteTransaction,
   recordIncome,
   recordExpense,
   recordCasheaPurchase,
