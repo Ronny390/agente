@@ -1,0 +1,323 @@
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { PassThrough } = require('stream');
+const engine = require('../src/core/financeEngine');
+const { encodeDocument, decodeDocument } = require('../src/storage/firestoreStore');
+const { normalizeGeminiDraft, extractJsonFromText } = require('../src/services/geminiService');
+const { processTelegramUpdate } = require('../src/bot/updateProcessor');
+const webhookHandler = require('../api/webhook');
+const cronHandler = require('../api/cron');
+
+function createInMemoryStorage(initialState) {
+  let state = JSON.parse(JSON.stringify(initialState));
+  const drafts = new Map();
+  return {
+    getState: () => state,
+    loadLedgerAsync: async () => JSON.parse(JSON.stringify(state)),
+    saveLedgerAsync: async (next) => {
+      state = JSON.parse(JSON.stringify(next));
+      return state;
+    },
+    saveDraftAsync: async (draft) => {
+      drafts.set(draft.id, JSON.parse(JSON.stringify(draft)));
+      return draft;
+    },
+    getDraftAsync: async (id) => {
+      const d = drafts.get(id);
+      return d ? JSON.parse(JSON.stringify(d)) : null;
+    },
+    deleteDraftAsync: async (id) => {
+      drafts.delete(id);
+      return true;
+    }
+  };
+}
+
+async function run() {
+  // 1. Firestore encode/decode roundtrip
+  const sampleLedger = engine.createDefaultLedger({ bcvRate: 926.36 });
+  const encoded = encodeDocument({ state: sampleLedger, updatedAt: '2026-11-27T00:00:00Z' });
+  const decoded = decodeDocument(encoded);
+  assert.strictEqual(decoded.state.bcvRate, 926.36);
+  assert.strictEqual(decoded.state.accounts.length, 4);
+  assert.strictEqual(decoded.state.chpa.netProfitUsd, 0);
+  console.log('✅ Codificación/decodificación de Firestore conserva el ledger intacto');
+
+  // 2. Gemini draft normalizer
+  const extracted = extractJsonFromText('```json\n{"action":"expense","amount":"500,50","currency":"Bs","accountId":"0102","category":"Comida","description":"Arepa"}\n```');
+  const norm = normalizeGeminiDraft(extracted);
+  assert.strictEqual(norm.action, 'expense');
+  assert.strictEqual(norm.accountId, 'bdv_bs');
+  assert.strictEqual(norm.amount, 500.5);
+  assert.strictEqual(norm.inputCurrency, 'Bs');
+
+  const dated = normalizeGeminiDraft({
+    action: 'expense',
+    amount: 100,
+    currency: 'Bs',
+    accountId: 'bdv_bs',
+    description: 'Factura vieja',
+    date: '25/11/2026'
+  });
+  assert.strictEqual(dated.date, '2026-11-25');
+
+  const goalDraft = normalizeGeminiDraft({
+    action: 'add_goal',
+    name: 'Ahorro 5 años',
+    targetUsd: 10000,
+    deadline: '2031-11-27'
+  });
+  assert.strictEqual(goalDraft.action, 'add_goal');
+  assert.strictEqual(goalDraft.deadline, '2031-11-27');
+
+  const badAmount = normalizeGeminiDraft({ action: 'expense', amount: -5, currency: 'USD' });
+  assert.strictEqual(badAmount.action, 'unknown');
+  console.log('✅ Normalizador de Gemini valida cuentas, montos y bloquea datos inválidos');
+
+  // 3. Flujo frase libre -> borrador con botones -> cancelar no toca saldo -> confirmar sí descuenta
+  let baseState = engine.createDefaultLedger({ bcvRate: 50 });
+  baseState = engine.setAccountInitialBalance(baseState, { accountId: 'bdv_bs', balance: 5000 });
+  const storage = createInMemoryStorage(baseState);
+  const sentMessages = [];
+  const editedMessages = [];
+  const answeredCallbacks = [];
+
+  const mockDeps = {
+    storage,
+    fetchBcvRate: async () => ({ ok: true, rate: 50, source: 'mock' }),
+    interpretMessage: async ({ text, imageBuffer }) => {
+      if (imageBuffer) {
+        return normalizeGeminiDraft({
+          action: 'expense',
+          amount: 1000,
+          currency: 'Bs',
+          accountId: null,
+          category: 'Comida',
+          description: 'Pago Móvil Supermercado'
+        });
+      }
+      if (text.includes('caucho')) {
+        return normalizeGeminiDraft({
+          action: 'expense',
+          amount: 20,
+          currency: 'USD',
+          accountId: null,
+          category: 'Moto / Gasolina',
+          description: 'Caucho'
+        });
+      }
+      return normalizeGeminiDraft({
+        action: 'expense',
+        amount: 500,
+        currency: 'Bs',
+        accountId: 'bdv_bs',
+        category: 'Comida',
+        description: 'Pan y café'
+      });
+    },
+    sendMessage: async (_tok, chatId, text, opts) => {
+      sentMessages.push({ chatId, text, opts });
+      return { ok: true };
+    },
+    editMessage: async (_tok, chatId, msgId, text, opts) => {
+      editedMessages.push({ chatId, msgId, text, opts });
+      return { ok: true };
+    },
+    answerCallbackQuery: async (_tok, id, text) => {
+      answeredCallbacks.push({ id, text });
+      return { ok: true };
+    },
+    downloadFile: async () => ({ buffer: Buffer.from('fake-jpg'), mimeType: 'image/jpeg' })
+  };
+
+  const botConfig = {
+    botToken: 'test-token',
+    allowedChatId: '8726643406',
+    geminiApiKey: 'test-gemini-key'
+  };
+
+  // Bloqueo de chat no autorizado (mensaje y botón)
+  const unauthMsg = await processTelegramUpdate(
+    { message: { chat: { id: 11111 }, text: 'cuanto tengo' } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(unauthMsg.ignored, true);
+
+  const unauthCb = await processTelegramUpdate(
+    { callback_query: { id: 'cb0', data: 'draft:confirm:1', message: { chat: { id: 11111 }, message_id: 1 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(unauthCb.ignored, true);
+
+  // Frase libre genera borrador sin descontar saldo todavía
+  const freeRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: 'gasté 500 bs en pan y café en bdv' } },
+    botConfig,
+    mockDeps
+  );
+  assert.ok(freeRes.draft);
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 5000);
+  assert.strictEqual(sentMessages[0].opts.replyMarkup.inline_keyboard[0][0].text, '✅ Confirmar');
+
+  // Cancelar borrador deja el saldo intacto
+  await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb1',
+        data: `draft:cancel:${freeRes.draft.id}`,
+        message: { chat: { id: 8726643406 }, message_id: 10 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 5000);
+  assert.ok(editedMessages[0].text.includes('cancelada'));
+
+  // Foto de Pago Móvil sin banco claro -> pide elegir cuenta -> elige BDV -> confirma -> descuenta 1000 Bs
+  const photoRes = await processTelegramUpdate(
+    {
+      message: {
+        chat: { id: 8726643406 },
+        photo: [{ file_id: 'small' }, { file_id: 'large' }]
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(photoRes.draft.accountId, null);
+  assert.strictEqual(sentMessages[1].opts.replyMarkup.inline_keyboard.length, 3);
+
+  await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb2',
+        data: `draft:set_account:${photoRes.draft.id}:bdv_bs`,
+        message: { chat: { id: 8726643406 }, message_id: 11 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+
+  await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb3',
+        data: `draft:confirm:${photoRes.draft.id}`,
+        message: { chat: { id: 8726643406 }, message_id: 11 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 4000);
+
+  // Confirmar gasto que excede saldo no rompe nada y reporta error
+  const cauchoRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: 'compré caucho en 20$' } },
+    botConfig,
+    mockDeps
+  );
+  await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb4',
+        data: `draft:set_account:${cauchoRes.draft.id}:efectivo_usd`,
+        message: { chat: { id: 8726643406 }, message_id: 12 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  const failConfirm = await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb5',
+        data: `draft:confirm:${cauchoRes.draft.id}`,
+        message: { chat: { id: 8726643406 }, message_id: 12 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  assert.ok(failConfirm.error);
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'efectivo_usd').balance, 0);
+
+  // Comando /dashboard devuelve link (y botón cuando es https)
+  const dashRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: '/dashboard' } },
+    { ...botConfig, dashboardUrl: 'https://mi-finanzas.vercel.app', hasDashboardPin: true },
+    mockDeps
+  );
+  assert.ok(dashRes.reply.includes('Panel Web'));
+  const lastSent = sentMessages[sentMessages.length - 1];
+  assert.strictEqual(lastSent.opts.replyMarkup.inline_keyboard[0][0].url, 'https://mi-finanzas.vercel.app');
+
+  console.log('✅ Flujo completo de Gemini + fotos + botones de confirmación + protección de saldo pasó');
+
+  // 4. Verificación de secreto en api/webhook.js
+  process.env.TELEGRAM_WEBHOOK_SECRET = 'mi-secreto-test';
+  process.env.TELEGRAM_BOT_TOKEN = 'tok';
+  const reqUnauthorized = new PassThrough();
+  reqUnauthorized.method = 'POST';
+  reqUnauthorized.headers = { 'x-telegram-bot-api-secret-token': 'incorrecto' };
+  const resUnauthorized = new PassThrough();
+  resUnauthorized.statusCode = 200;
+  await webhookHandler(reqUnauthorized, resUnauthorized);
+  assert.strictEqual(resUnauthorized.statusCode, 401);
+  delete process.env.TELEGRAM_WEBHOOK_SECRET;
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  console.log('✅ Webhook de Telegram valida el secret token correctamente');
+
+  // 5. Cron diario actualiza BCV y envía check-in (con protección CRON_SECRET)
+  process.env.CRON_SECRET = 'cron-sec-test';
+  process.env.TELEGRAM_BOT_TOKEN = 'tok';
+  process.env.TELEGRAM_CHAT_ID = '8726643406';
+
+  const cronBadReq = new PassThrough();
+  cronBadReq.method = 'GET';
+  cronBadReq.headers = { authorization: 'Bearer malo' };
+  const cronBadRes = new PassThrough();
+  cronBadRes.statusCode = 200;
+  await cronHandler(cronBadReq, cronBadRes, { storage });
+  assert.strictEqual(cronBadRes.statusCode, 401);
+
+  const cronMessages = [];
+  const cronOkReq = new PassThrough();
+  cronOkReq.method = 'GET';
+  cronOkReq.headers = { authorization: 'Bearer cron-sec-test' };
+  const cronOkRes = new PassThrough();
+  cronOkRes.statusCode = 200;
+  cronOkRes.setHeader = () => {};
+  await cronHandler(cronOkReq, cronOkRes, {
+    storage,
+    fetchBcvRate: async () => ({ ok: true, rate: 950, source: 'cron_test' }),
+    sendTelegramMessage: async (_tok, chatId, msg) => {
+      cronMessages.push({ chatId, msg });
+      return { ok: true };
+    }
+  });
+  assert.strictEqual(cronOkRes.statusCode, 200);
+  assert.strictEqual(storage.getState().bcvRate, 950);
+  assert.strictEqual(cronMessages.length, 1);
+  assert.ok(cronMessages[0].msg.includes('Check-in Financiero'));
+
+  delete process.env.CRON_SECRET;
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+  console.log('✅ Cron diario sincroniza BCV y envía check-in protegido con CRON_SECRET');
+
+  // Limpiar posible archivo temporal si se creó
+  const tmpCheck = path.join(os.tmpdir(), 'unused-phase2-check');
+  assert.ok(!fs.existsSync(tmpCheck));
+}
+
+run().catch((err) => {
+  console.error('❌ Error en pruebas Fase 2:', err);
+  process.exit(1);
+});

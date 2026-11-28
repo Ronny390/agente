@@ -1,0 +1,395 @@
+const https = require('https');
+const { CATEGORIES, parseMoney } = require('../core/financeEngine');
+
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite'
+];
+
+const VALID_ACTIONS = new Set([
+  'expense',
+  'income',
+  'chpa_investment',
+  'loan',
+  'add_goal',
+  'set_bcv_rate',
+  'set_balance',
+  'query',
+  'unknown'
+]);
+
+const ACCOUNT_MAP = {
+  efectivo_usd: 'efectivo_usd',
+  efectivo: 'efectivo_usd',
+  cash: 'efectivo_usd',
+  usd: 'efectivo_usd',
+  bdv_bs: 'bdv_bs',
+  bdv: 'bdv_bs',
+  banco_de_venezuela: 'bdv_bs',
+  venezuela: 'bdv_bs',
+  '0102': 'bdv_bs',
+  banesco_bs: 'banesco_bs',
+  banesco: 'banesco_bs',
+  '0134': 'banesco_bs',
+  mercantil_bs: 'mercantil_bs',
+  mercantil: 'mercantil_bs',
+  '0105': 'mercantil_bs'
+};
+
+function todayCaracasISO() {
+  return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function normalizeDateISO(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const candidate = `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dt = new Date(`${candidate}T00:00:00Z`);
+    if (!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === candidate) {
+      return candidate;
+    }
+  }
+  const latam = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (latam) {
+    const dd = latam[1].padStart(2, '0');
+    const mm = latam[2].padStart(2, '0');
+    const yyyy = latam[3];
+    const candidate = `${yyyy}-${mm}-${dd}`;
+    const dt = new Date(`${candidate}T00:00:00Z`);
+    if (!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === candidate) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function normalizeAccountId(raw) {
+  if (!raw) return null;
+  const key = String(raw)
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, '_');
+  return ACCOUNT_MAP[key] || null;
+}
+
+function normalizeCurrency(raw, accountId) {
+  if (raw) {
+    const c = String(raw).trim().toUpperCase();
+    if (c === 'USD' || c === '$' || c === 'DOLARES' || c === 'DÓLARES') return 'USD';
+    if (c === 'BS' || c === 'VES' || c === 'BOLIVARES' || c === 'BOLÍVARES') return 'Bs';
+  }
+  if (accountId === 'efectivo_usd') return 'USD';
+  if (accountId) return 'Bs';
+  return null;
+}
+
+function normalizeCategory(raw) {
+  if (!raw) return 'Personal / Salidas';
+  const found = CATEGORIES.find(c => c.toLowerCase() === String(raw).trim().toLowerCase());
+  return found || 'Personal / Salidas';
+}
+
+function extractJsonFromText(rawText) {
+  const cleaned = String(rawText || '').trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : cleaned;
+  return JSON.parse(candidate);
+}
+
+/**
+ * Valida y normaliza el borrador devuelto por Gemini.
+ * Nunca calcula ni modifica saldos.
+ */
+function normalizeGeminiDraft(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { action: 'unknown', reply: 'No pude interpretar ese mensaje.' };
+  }
+
+  const action = VALID_ACTIONS.has(raw.action) ? raw.action : 'unknown';
+
+  if (action === 'query') {
+    const allowedQueries = new Set(['saldo', 'cashea', 'cachapa', 'prestamos', 'ayuda', 'dashboard']);
+    const queryType = allowedQueries.has(raw.queryType) ? raw.queryType : 'saldo';
+    return { action: 'query', queryType };
+  }
+
+  if (action === 'unknown') {
+    return {
+      action: 'unknown',
+      reply: String(raw.reply || 'No identifiqué un movimiento financiero claro. Dime monto, motivo o manda una foto de factura/Pago Móvil.')
+    };
+  }
+
+  if (action === 'set_bcv_rate') {
+    const rate = parseMoney(raw.rate ?? raw.amount);
+    if (!Number.isFinite(rate) || rate <= 0) {
+      return { action: 'unknown', reply: 'No detecté un valor numérico válido para la tasa BCV.' };
+    }
+    return { action: 'set_bcv_rate', rate };
+  }
+
+  if (action === 'add_goal') {
+    const name = String(raw.name || raw.description || '').trim();
+    const targetUsd = parseMoney(raw.targetUsd ?? raw.amount);
+    if (!name || !Number.isFinite(targetUsd) || targetUsd <= 0) {
+      return {
+        action: 'unknown',
+        reply: 'Para crear una meta dime el nombre y el monto objetivo en $ (ej. "meta de 10000$ en 5 años").'
+      };
+    }
+    return {
+      action: 'add_goal',
+      name,
+      targetUsd,
+      deadline: normalizeDateISO(raw.deadline || raw.date) || null
+    };
+  }
+
+  const accountId = normalizeAccountId(raw.accountId || raw.account);
+  const amount = parseMoney(raw.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      action: 'unknown',
+      reply: 'No pude detectar un monto válido mayor a 0. Por favor indícame el monto.'
+    };
+  }
+
+  const currency = normalizeCurrency(raw.currency || raw.inputCurrency, accountId);
+  const description = String(raw.description || '').trim() || 'Movimiento';
+  const date = normalizeDateISO(raw.date) || todayCaracasISO();
+
+  if (action === 'set_balance') {
+    return {
+      action: 'set_balance',
+      accountId,
+      amount,
+      currency
+    };
+  }
+
+  if (action === 'expense') {
+    return {
+      action: 'expense',
+      accountId,
+      amount,
+      inputCurrency: currency,
+      category: normalizeCategory(raw.category),
+      description,
+      date
+    };
+  }
+
+  if (action === 'income') {
+    const validSchedules = new Set(['tramo_15_17', 'tramo_21_24', 'tramo_30_05']);
+    return {
+      action: 'income',
+      accountId,
+      amount,
+      inputCurrency: currency,
+      description,
+      isChpaReturn: Boolean(raw.isChpaReturn),
+      payScheduleId: validSchedules.has(raw.payScheduleId) ? raw.payScheduleId : null,
+      date
+    };
+  }
+
+  if (action === 'chpa_investment') {
+    const units = Number(raw.stockUnitsAdded);
+    return {
+      action: 'chpa_investment',
+      accountId,
+      amount,
+      inputCurrency: currency,
+      description: description === 'Movimiento' ? 'Inversión Cachapa' : description,
+      stockUnitsAdded: Number.isFinite(units) && units > 0 ? Math.round(units) : 0,
+      date
+    };
+  }
+
+  if (action === 'loan') {
+    const personName = String(raw.personName || '').trim();
+    if (!personName) {
+      return {
+        action: 'unknown',
+        reply: 'Detecté un préstamo, pero falta el nombre de la persona.'
+      };
+    }
+    return {
+      action: 'loan',
+      accountId,
+      amount,
+      inputCurrency: currency,
+      personName,
+      note: String(raw.note || raw.description || '').trim(),
+      date
+    };
+  }
+
+  return { action: 'unknown', reply: 'No pude interpretar ese movimiento.' };
+}
+
+function buildSystemPrompt() {
+  const today = todayCaracasISO();
+  return [
+    'Eres un extractor estructurado para un Asistente Financiero personal en Venezuela ($ USD y Bs VES).',
+    `Fecha actual en Venezuela: ${today} (YYYY-MM-DD).`,
+    'REGLA ESTRICTA: Nunca calcules saldos, nunca inventes montos ni modifiques cuentas. Solo extrae la intención y los datos visibles en JSON.',
+    '',
+    'Cuentas válidas (accountId):',
+    '- "efectivo_usd": Efectivo en dólares / cash',
+    '- "bdv_bs": Banco de Venezuela / BDV / código 0102',
+    '- "banesco_bs": Banesco / código 0134',
+    '- "mercantil_bs": Mercantil / código 0105',
+    '- null: si el mensaje o imagen no deja claro qué cuenta/banco se usó',
+    '',
+    `Categorías válidas para expense: ${CATEGORIES.join(', ')}`,
+    '',
+    'Fechas:',
+    '- Si el mensaje menciona una fecha ("ayer", "el 20/11") o la imagen muestra una fecha en la factura/comprobante, conviértela a formato YYYY-MM-DD en el campo "date". Si no hay fecha explícita, usa null.',
+    '',
+    'Si recibes una foto/capture de Pago Móvil o factura:',
+    '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / factura de compra -> action: "expense".',
+    '- Si dice Pago Móvil recibido / transferencia recibida / abono -> action: "income".',
+    '- Lee el monto exacto, la moneda ("Bs" o "USD"), la fecha visible en el comprobante ("YYYY-MM-DD"), el banco emisor/receptor si aparece (0102=bdv_bs, 0134=banesco_bs, 0105=mercantil_bs) y el concepto o comercio en description.',
+    '- Si en la imagen no está claro cuál de tus bancos propios se usó, pon accountId: null para que el usuario elija con botones.',
+    '',
+    'Devuelve ÚNICAMENTE un JSON válido con uno de estos formatos:',
+    `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Almuerzo","date":"${today}"}`,
+    `2) Ingreso: {"action":"income","amount":150,"currency":"USD","accountId":"bdv_bs","description":"Pago quincena","isChpaReturn":false,"payScheduleId":null,"date":"${today}"}`,
+    '   (si menciona cobro del trabajo/sueldo/quincena y menciona tramo o fecha de cobro, usa payScheduleId: "tramo_15_17" (días 15-17), "tramo_21_24" (días 21-24), "tramo_30_05" (días 30-05) o null; si menciona venta de cachapas, pon isChpaReturn:true)',
+    `3) Inversión Cachapa: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Saco de jojoto","stockUnitsAdded":0,"date":"${today}"}`,
+    `4) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
+    '5) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
+    '6) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
+    '7) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
+    '8) Consulta: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
+    '9) No claro: {"action":"unknown","reply":"Mensaje corto pidiendo el dato que falta"}'
+  ].join('\n');
+}
+
+function callGeminiGenerateContent({ apiKey, model, parts, timeoutMs = 15000 }) {
+  const targetModel = model || DEFAULT_GEMINI_MODEL;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const payload = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: buildSystemPrompt() }]
+    },
+    contents: [
+      {
+        role: 'user',
+        parts
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        },
+        timeout: timeoutMs
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => { raw += c; });
+        res.on('end', () => {
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch (err) {
+            return reject(new Error(`Respuesta no JSON de Gemini (HTTP ${res.statusCode})`));
+          }
+          if (res.statusCode !== 200) {
+            const msg = parsed && parsed.error && parsed.error.message ? parsed.error.message : `HTTP ${res.statusCode}`;
+            return reject(new Error(`Error Gemini API: ${msg}`));
+          }
+          const textOut =
+            parsed &&
+            parsed.candidates &&
+            parsed.candidates[0] &&
+            parsed.candidates[0].content &&
+            parsed.candidates[0].content.parts &&
+            parsed.candidates[0].content.parts[0] &&
+            parsed.candidates[0].content.parts[0].text;
+          if (!textOut) {
+            return reject(new Error('Gemini no devolvió texto estructurado.'));
+          }
+          resolve(textOut);
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Tiempo de espera agotado consultando Gemini API'));
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType }) {
+  if (!apiKey) {
+    throw new Error('Falta GEMINI_API_KEY en la configuración.');
+  }
+
+  const parts = [];
+  if (text && String(text).trim()) {
+    parts.push({ text: `Mensaje del usuario: ${String(text).trim()}` });
+  } else if (imageBuffer) {
+    parts.push({ text: 'Analiza esta imagen (factura o comprobante de Pago Móvil) y extrae los datos financieros en JSON.' });
+  }
+
+  if (imageBuffer) {
+    parts.push({
+      inline_data: {
+        mime_type: mimeType || 'image/jpeg',
+        data: Buffer.isBuffer(imageBuffer) ? imageBuffer.toString('base64') : String(imageBuffer)
+      }
+    });
+  }
+
+  if (parts.length === 0) {
+    return { action: 'unknown', reply: 'Envía un texto o una foto para analizar.' };
+  }
+
+  const modelsToTry = model ? [model] : FALLBACK_GEMINI_MODELS;
+  let lastError = null;
+  for (const candidateModel of modelsToTry) {
+    try {
+      const rawText = await callGeminiGenerateContent({ apiKey, model: candidateModel, parts });
+      const parsedJson = extractJsonFromText(rawText);
+      return normalizeGeminiDraft(parsedJson);
+    } catch (err) {
+      lastError = err;
+      const msg = String(err.message || '').toLowerCase();
+      const isRetryable = msg.includes('high demand') || msg.includes('timeout') || msg.includes('tiempo de espera') || msg.includes('429') || msg.includes('503') || msg.includes('no longer available');
+      if (!isRetryable) throw err;
+    }
+  }
+  throw lastError;
+}
+
+module.exports = {
+  DEFAULT_GEMINI_MODEL,
+  normalizeDateISO,
+  normalizeAccountId,
+  normalizeGeminiDraft,
+  extractJsonFromText,
+  interpretMessage
+};

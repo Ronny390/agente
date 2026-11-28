@@ -39,7 +39,7 @@ function createId(prefix) {
 }
 
 function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10); // Hora Venezuela (UTC-4)
 }
 
 function addDaysISO(dateStr, days) {
@@ -855,6 +855,7 @@ function addSavingsGoal(state, { name, targetUsd, deadline = null }) {
     targetUsd: target,
     savedUsd: 0,
     deadline,
+    createdAt: todayISO(),
     status: 'active'
   });
   return next;

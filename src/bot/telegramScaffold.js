@@ -38,46 +38,43 @@ function buildDailyCheckInMessage(state, referenceDate) {
   return lines.join('\n');
 }
 
-/**
- * Envía un mensaje a Telegram usando la API oficial de bots.
- * Requiere TELEGRAM_BOT_TOKEN y chatId configurados en entorno con internet.
- */
-function sendTelegramMessage(botToken, chatId, text) {
-  if (!botToken || !chatId) {
-    return Promise.resolve({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN o chatId' });
+function telegramPostJson(botToken, method, bodyObj, timeoutMs = 6000) {
+  if (!botToken) {
+    return Promise.resolve({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN' });
   }
 
-  const payload = JSON.stringify({
-    chat_id: chatId,
-    text,
-    parse_mode: 'Markdown'
-  });
-
+  const payload = JSON.stringify(bodyObj);
   return new Promise((resolve) => {
     const req = https.request(
-      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      `https://api.telegram.org/bot${botToken}/${method}`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload)
         },
-        timeout: 5000
+        timeout: timeoutMs
       },
       (res) => {
         let body = '';
         res.on('data', (c) => { body += c; });
         res.on('end', () => {
-          resolve({ ok: res.statusCode === 200, statusCode: res.statusCode, body });
+          let parsed = null;
+          try { parsed = JSON.parse(body); } catch (_) {}
+          resolve({
+            ok: res.statusCode === 200 && (!parsed || parsed.ok !== false),
+            statusCode: res.statusCode,
+            body,
+            data: parsed
+          });
         });
       }
     );
 
     req.on('timeout', () => {
       req.destroy();
-      resolve({ ok: false, error: 'Timeout enviando a Telegram' });
+      resolve({ ok: false, error: `Timeout en ${method}` });
     });
-
     req.on('error', (err) => {
       resolve({ ok: false, error: err.message });
     });
@@ -87,7 +84,92 @@ function sendTelegramMessage(botToken, chatId, text) {
   });
 }
 
+function sendTelegramMessage(botToken, chatId, text, options = {}) {
+  if (!botToken || !chatId) {
+    return Promise.resolve({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN o chatId' });
+  }
+  const body = {
+    chat_id: chatId,
+    text,
+    parse_mode: options.parseMode || 'Markdown'
+  };
+  if (options.replyMarkup) {
+    body.reply_markup = options.replyMarkup;
+  }
+  return telegramPostJson(botToken, 'sendMessage', body);
+}
+
+function editTelegramMessage(botToken, chatId, messageId, text, options = {}) {
+  if (!botToken || !chatId || !messageId) {
+    return Promise.resolve({ ok: false, error: 'Faltan parámetros para editar mensaje' });
+  }
+  const body = {
+    chat_id: chatId,
+    message_id: messageId,
+    text,
+    parse_mode: options.parseMode || 'Markdown'
+  };
+  if (options.replyMarkup) {
+    body.reply_markup = options.replyMarkup;
+  }
+  return telegramPostJson(botToken, 'editMessageText', body);
+}
+
+function answerCallbackQuery(botToken, callbackQueryId, text = '') {
+  if (!botToken || !callbackQueryId) {
+    return Promise.resolve({ ok: false, error: 'Falta callbackQueryId' });
+  }
+  return telegramPostJson(botToken, 'answerCallbackQuery', {
+    callback_query_id: callbackQueryId,
+    text
+  });
+}
+
+function httpsGetBuffer(url, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode} descargando archivo de Telegram`));
+      }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(Buffer.concat(chunks)));
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Timeout descargando archivo de Telegram'));
+    });
+    req.on('error', reject);
+  });
+}
+
+function guessMimeFromPath(filePath) {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+
+async function downloadTelegramFile(botToken, fileId) {
+  const infoRes = await telegramPostJson(botToken, 'getFile', { file_id: fileId }, 8000);
+  if (!infoRes.ok || !infoRes.data || !infoRes.data.result || !infoRes.data.result.file_path) {
+    throw new Error('No se pudo obtener la ruta de la imagen desde Telegram.');
+  }
+  const filePath = infoRes.data.result.file_path;
+  const fileUrl = `https://api.telegram.org/file/bot${botToken}/${filePath}`;
+  const buffer = await httpsGetBuffer(fileUrl);
+  return {
+    buffer,
+    mimeType: guessMimeFromPath(filePath),
+    filePath
+  };
+}
+
 module.exports = {
   buildDailyCheckInMessage,
-  sendTelegramMessage
+  sendTelegramMessage,
+  editTelegramMessage,
+  answerCallbackQuery,
+  downloadTelegramFile
 };

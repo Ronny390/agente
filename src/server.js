@@ -1,8 +1,11 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const engine = require('./core/financeEngine');
+const { loadEnvFile } = require('./config/env');
 const { loadLedger, saveLedger, DEFAULT_DATA_PATH } = require('./storage/ledgerStore');
+const repo = require('./storage/ledgerRepository');
 const { fetchBcvRate } = require('./services/bcvService');
 const { handleBotCommand } = require('./bot/commandParser');
 const { buildDailyCheckInMessage } = require('./bot/telegramScaffold');
@@ -19,6 +22,9 @@ function sendJson(res, statusCode, data) {
 }
 
 function readJsonBody(req) {
+  if (req.body && typeof req.body === 'object') {
+    return Promise.resolve(req.body);
+  }
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
@@ -63,7 +69,31 @@ function buildStateResponse(state) {
   };
 }
 
-function createRequestHandler(dataFilePath = DEFAULT_DATA_PATH) {
+function isValidPin(expectedPin, providedPin) {
+  if (!expectedPin) return true;
+  if (!providedPin || typeof providedPin !== 'string') return false;
+  const h1 = crypto.createHash('sha256').update(String(expectedPin)).digest();
+  const h2 = crypto.createHash('sha256').update(String(providedPin)).digest();
+  return crypto.timingSafeEqual(h1, h2);
+}
+
+function createRequestHandler(dataFilePath = null, options = {}) {
+  const forceLocalFile = Boolean(dataFilePath);
+  const targetPath = dataFilePath || DEFAULT_DATA_PATH;
+
+  const resolvePin = () => {
+    if (options.dashboardPin !== undefined) return String(options.dashboardPin || '').trim();
+    if (forceLocalFile) return '';
+    return (process.env.DASHBOARD_PIN || '').trim();
+  };
+
+  const readState = async () => (
+    forceLocalFile ? loadLedger(targetPath) : repo.loadLedgerAsync(targetPath)
+  );
+  const writeState = async (state) => (
+    forceLocalFile ? saveLedger(state, targetPath) : repo.saveLedgerAsync(state, targetPath)
+  );
+
   const mutationRoutes = {
     '/api/bcv': (state, body) => engine.setBcvRate(state, body.rate, 'manual'),
     '/api/accounts/balance': (state, body) => engine.setAccountInitialBalance(state, body),
@@ -87,13 +117,43 @@ function createRequestHandler(dataFilePath = DEFAULT_DATA_PATH) {
     const pathname = reqUrl.pathname;
 
     try {
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        return serveStatic(res, pathname);
+      }
+
+      const activePin = resolvePin();
+
+      if (req.method === 'GET' && pathname === '/api/auth/status') {
+        return sendJson(res, 200, { pinRequired: Boolean(activePin) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/check') {
+        const body = await readJsonBody(req);
+        const headerPin = req.headers && req.headers['x-dashboard-pin'];
+        const candidate = body.pin !== undefined ? String(body.pin) : String(headerPin || '');
+        if (!isValidPin(activePin, candidate)) {
+          return sendJson(res, 401, { error: 'PIN incorrecto.', code: 'INVALID_PIN' });
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (activePin) {
+        const incomingPin = req.headers && req.headers['x-dashboard-pin'];
+        if (!isValidPin(activePin, incomingPin ? String(incomingPin) : '')) {
+          return sendJson(res, 401, {
+            error: 'Se requiere PIN para acceder al panel.',
+            code: 'PIN_REQUIRED'
+          });
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/state') {
-        const state = loadLedger(dataFilePath);
+        const state = await readState();
         return sendJson(res, 200, buildStateResponse(state));
       }
 
       if (req.method === 'GET' && pathname === '/api/bot/checkin') {
-        const state = loadLedger(dataFilePath);
+        const state = await readState();
         return sendJson(res, 200, { message: buildDailyCheckInMessage(state) });
       }
 
@@ -105,18 +165,18 @@ function createRequestHandler(dataFilePath = DEFAULT_DATA_PATH) {
             code: 'BCV_API_UNAVAILABLE'
           });
         }
-        const current = loadLedger(dataFilePath);
+        const current = await readState();
         const next = engine.setBcvRate(current, result.rate, result.source);
-        saveLedger(next, dataFilePath);
+        await writeState(next);
         return sendJson(res, 200, buildStateResponse(next));
       }
 
       if (req.method === 'POST' && pathname === '/api/bot/command') {
         const body = await readJsonBody(req);
-        const current = loadLedger(dataFilePath);
+        const current = await readState();
         const { state: next, reply } = handleBotCommand(current, body.text);
         if (next !== current) {
-          saveLedger(next, dataFilePath);
+          await writeState(next);
         }
         return sendJson(res, 200, {
           reply,
@@ -126,14 +186,10 @@ function createRequestHandler(dataFilePath = DEFAULT_DATA_PATH) {
 
       if (req.method === 'POST' && mutationRoutes[pathname]) {
         const body = await readJsonBody(req);
-        const current = loadLedger(dataFilePath);
+        const current = await readState();
         const next = mutationRoutes[pathname](current, body);
-        saveLedger(next, dataFilePath);
+        await writeState(next);
         return sendJson(res, 200, buildStateResponse(next));
-      }
-
-      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
-        return serveStatic(res, pathname);
       }
 
       sendJson(res, 404, { error: 'Ruta no encontrada' });
@@ -147,11 +203,12 @@ function createRequestHandler(dataFilePath = DEFAULT_DATA_PATH) {
   };
 }
 
-function createAppServer(dataFilePath = DEFAULT_DATA_PATH) {
-  return http.createServer(createRequestHandler(dataFilePath));
+function createAppServer(dataFilePath = null, options = {}) {
+  return http.createServer(createRequestHandler(dataFilePath, options));
 }
 
 if (require.main === module) {
+  loadEnvFile();
   const port = Number(process.env.PORT) || 3000;
   const server = createAppServer();
   server.listen(port, '127.0.0.1', () => {

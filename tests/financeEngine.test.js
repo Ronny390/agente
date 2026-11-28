@@ -276,6 +276,14 @@ test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () =
 
   res = handleBotCommand(state, 'como va cachapa');
   assert.ok(res.reply.includes('Cachapa'));
+
+  res = handleBotCommand(state, '/start');
+  assert.ok(res.reply.includes('Asistente Financiero'));
+  assert.ok(!res.reply.includes('Pedro'));
+
+  res = handleBotCommand(state, '/ayuda');
+  assert.ok(res.reply.includes('Comandos rápidos'));
+  assert.ok(!res.reply.includes('Pedro'));
 });
 
 console.log(`\nTodas las pruebas pasaron (${passed}/12).`);

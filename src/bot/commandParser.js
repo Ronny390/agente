@@ -73,17 +73,19 @@ function handleNaturalQuery(state, text) {
     return {
       state,
       reply: [
-        'Puedes escribir preguntas directas (sin /) o usar comandos:',
-        '• "cuanto tengo" o /saldo',
-        '• "cuanto debo en cashea"',
-        '• "como va cachapa"',
-        '• "quien me debe"',
-        '• /tasa 46,50 — Actualizar tasa BCV',
-        '• /gasto 3.50$ bdv gasolina — Registrar gasto',
-        '• /gasto 500bs bdv jugo y caramelo — Gasto en Bs',
-        '• /ingreso 150$ bdv tramo_15_17 — Registrar cobro',
-        '• /cachapa 25$ bdv saco de jojoto — Invertir en Cachapa',
-        '• /preste 10$ efectivo Pedro — Registrar préstamo dado'
+        '📌 *Comandos rápidos*',
+        '',
+        '• `/saldo` — Ver cuentas y disponible real',
+        '• `/dashboard` — Abrir el panel web',
+        '• `/bcv` — Actualizar tasa BCV en vivo',
+        '• `/tasa monto` — Actualizar tasa BCV',
+        '• `/gasto monto cuenta motivo` — Registrar gasto',
+        '• `/ingreso monto cuenta motivo` — Registrar ingreso',
+        '• `/cachapa monto cuenta motivo` — Invertir en Cachapa',
+        '• `/preste monto cuenta persona` — Registrar préstamo',
+        '',
+        'Cuentas: `efectivo`, `bdv`, `banesco`, `mercantil`',
+        'Consultas: "cuanto tengo", "cashea", "cachapa", "quien me debe"'
       ].join('\n')
     };
   }
@@ -140,14 +142,32 @@ function handleBotCommand(state, rawText) {
     if (natural) return natural;
     return {
       state,
-      reply: 'Para registrar movimientos usa / (ej: /gasto 500bs bdv jugo). Para consultar escribe "cuanto tengo", "cashea", "cachapa" o /ayuda.'
+      matched: false,
+      reply: 'Para registrar movimientos usa / (ej: `/gasto 500bs bdv motivo`). Para consultar escribe "cuanto tengo", "cashea", "cachapa" o /ayuda.'
     };
   }
 
   const parts = text.split(/\s+/);
   const cmd = parts[0].toLowerCase();
 
-  if (cmd === '/ayuda' || cmd === '/start' || cmd === '/help') {
+  if (cmd === '/start') {
+    return {
+      state,
+      reply: [
+        '👋 *Asistente Financiero ($ / Bs)*',
+        '',
+        'Pregúntame directo:',
+        '• ¿Cuánto tengo?',
+        '• ¿Cómo va Cashea?',
+        '• ¿Cómo va Cachapa?',
+        '• ¿Quién me debe?',
+        '',
+        'O escribe /ayuda para ver los comandos.'
+      ].join('\n')
+    };
+  }
+
+  if (cmd === '/ayuda' || cmd === '/help' || cmd === '/comandos') {
     return handleNaturalQuery(state, 'ayuda');
   }
 

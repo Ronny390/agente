@@ -7,10 +7,11 @@ const { createRequestHandler } = require('../src/server');
 const { loadEnvFile } = require('../src/config/env');
 const { isAuthorizedChat } = require('../src/bot/runPolling');
 
-async function invoke(handler, method, url, body = null) {
+async function invoke(handler, method, url, body = null, headers = {}) {
   const req = new PassThrough();
   req.method = method;
   req.url = url;
+  req.headers = headers;
 
   const chunks = [];
   let statusCode = 200;
@@ -84,6 +85,25 @@ async function run() {
     assert.strictEqual(isAuthorizedChat(999888, '999888'), true);
     assert.strictEqual(isAuthorizedChat(111222, '999888'), false);
     assert.strictEqual(isAuthorizedChat(111222, ''), true);
+
+    const goalRes = await invoke(handler, 'POST', '/api/goals', {
+      name: 'Meta 10 mil',
+      targetUsd: 10000,
+      deadline: '2031-11-27'
+    });
+    assert.strictEqual(goalRes.status, 200);
+    const goalState = JSON.parse(goalRes.raw).state;
+    assert.strictEqual(goalState.goals[0].deadline, '2031-11-27');
+
+    const pinHandler = createRequestHandler(tmpFile, { dashboardPin: '25390jose' });
+    const blocked = await invoke(pinHandler, 'GET', '/api/state');
+    assert.strictEqual(blocked.status, 401);
+    const wrongPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: '0000' });
+    assert.strictEqual(wrongPin.status, 401);
+    const okPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: '25390jose' });
+    assert.strictEqual(okPin.status, 200);
+    const allowed = await invoke(pinHandler, 'GET', '/api/state', null, { 'x-dashboard-pin': '25390jose' });
+    assert.strictEqual(allowed.status, 200);
 
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {

@@ -154,7 +154,7 @@
     .toast.error { display: block; background: rgba(239, 68, 68, 0.16); border: 1px solid var(--red); color: #fecaca; }
     .toast.success { display: block; background: rgba(34, 197, 94, 0.16); border: 1px solid var(--green); color: #bbf7d0; }
     table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; }
     .account-row {
       display: flex;
@@ -176,20 +176,74 @@
       min-height: 90px;
       margin-bottom: 10px;
     }
+    .pin-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(11, 18, 32, 0.96);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 999;
+    }
+    .pin-card {
+      width: 100%;
+      max-width: 360px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .progress-bar {
+      height: 6px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+    .tx-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
   </style>
 </head>
 <body>
+  <div id="pinOverlay" class="pin-overlay">
+    <div class="pin-card">
+      <h2 style="margin-top:0; font-size:1.2rem;">🔒 Acceso protegido</h2>
+      <p class="subtitle" style="margin-bottom:14px;">Ingresa tu clave del Dashboard para ver tus cuentas y movimientos.</p>
+      <input id="pinInput" type="password" placeholder="Escribe tu PIN / clave" style="width:100%; margin-bottom:10px;" onkeydown="if(event.key==='Enter') unlockDashboard()" />
+      <div id="pinError" class="bad" style="font-size:0.85rem; margin-bottom:8px; display:none;"></div>
+      <button onclick="unlockDashboard()" style="width:100%;">Entrar al Dashboard</button>
+    </div>
+  </div>
+
   <div class="container">
     <header>
       <div>
         <h1>Asistente Financiero Personal ($ / Bs)</h1>
-        <div class="subtitle">Cuentas reales, Cashea, préstamos, metas y capital Cachapa</div>
+        <div class="subtitle">
+          Cuentas reales, Cashea, préstamos, metas y capital Cachapa · <span id="todayDisplay">Hoy: --</span>
+        </div>
       </div>
       <div class="bcv-box">
-        <span>Tasa BCV: <strong id="bcvDisplay">Sin definir</strong></span>
-        <input id="bcvInput" type="text" inputmode="decimal" placeholder="Ej. 46,50" style="width: 110px;" />
+        <div>
+          <div>Tasa BCV: <strong id="bcvDisplay">Sin definir</strong></div>
+          <div id="bcvDateDisplay" class="subtitle" style="font-size:0.74rem;">Sin sincronizar</div>
+        </div>
+        <input id="bcvInput" type="text" inputmode="decimal" placeholder="Ej. 926,36" style="width: 105px;" />
         <button onclick="saveBcvManual()">Guardar</button>
         <button class="secondary" onclick="syncBcvApi()">API BCV</button>
+        <button id="lockBtn" class="secondary" style="display:none;" onclick="lockDashboard()" title="Bloquear con PIN">🔒</button>
       </div>
     </header>
 
@@ -271,7 +325,11 @@
               <label>Categoría</label>
               <select id="expCategory"></select>
             </div>
-            <div class="full">
+            <div>
+              <label>Fecha</label>
+              <input id="expDate" type="date" />
+            </div>
+            <div>
               <label>Descripción</label>
               <input id="expDesc" type="text" placeholder="Ej. Gasolina 7L, Caucho nuevo moto..." />
             </div>
@@ -300,6 +358,10 @@
               <input id="incAmount" type="text" inputmode="decimal" placeholder="Ej. 150 o 7.500,00" />
             </div>
             <div>
+              <label>Fecha</label>
+              <input id="incDate" type="date" />
+            </div>
+            <div>
               <label>Tramo de Cobro (opcional)</label>
               <select id="incSchedule">
                 <option value="">Sin reparto automático</option>
@@ -308,7 +370,7 @@
                 <option value="tramo_30_05">30 al 05 ($300 → aparta $75 Casa)</option>
               </select>
             </div>
-            <div class="full">
+            <div>
               <label>Descripción</label>
               <input id="incDesc" type="text" placeholder="Ej. Cobro quincena / Venta cachapas" />
             </div>
@@ -398,7 +460,11 @@
               <label>Stock agregado (potes)</label>
               <input id="chpaStock" type="number" value="0" />
             </div>
-            <div class="full">
+            <div>
+              <label>Fecha</label>
+              <input id="chpaDate" type="date" />
+            </div>
+            <div>
               <label>Descripción insumo</label>
               <input id="chpaDesc" type="text" placeholder="Ej. Saco de jojoto" />
             </div>
@@ -410,9 +476,13 @@
 
         <div id="tab-loans" class="tab-pane" style="display:none;">
           <div class="form-grid">
-            <div class="full">
+            <div>
               <label>Persona (amigo/familiar)</label>
               <input id="loanPerson" type="text" placeholder="Nombre" />
+            </div>
+            <div>
+              <label>Fecha del préstamo</label>
+              <input id="loanDate" type="date" />
             </div>
             <div>
               <label>Cuenta de donde sale</label>
@@ -443,11 +513,19 @@
           <div class="form-grid">
             <div>
               <label>Nueva Meta</label>
-              <input id="goalName" type="text" placeholder="Ej. Fondo de emergencia" />
+              <input id="goalName" type="text" placeholder="Ej. Ahorro 10 mil dólares" />
             </div>
             <div>
               <label>Objetivo ($)</label>
-              <input id="goalTarget" type="text" inputmode="decimal" placeholder="200" />
+              <input id="goalTarget" type="text" inputmode="decimal" placeholder="10000" />
+            </div>
+            <div>
+              <label>Fecha objetivo (plazo)</label>
+              <input id="goalDeadline" type="date" />
+            </div>
+            <div style="display:flex; align-items:flex-end; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="secondary small" onclick="setGoalYears(1)">+1 año</button>
+              <button type="button" class="secondary small" onclick="setGoalYears(5)">+5 años</button>
             </div>
             <div class="full">
               <button onclick="submitGoal()">Crear Meta</button>
@@ -478,7 +556,19 @@
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">Últimos Movimientos</h3>
+        <div class="tx-toolbar">
+          <h3 style="margin:0;">Últimos Movimientos</h3>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <select id="txFilterType" onchange="renderTransactionsOnly()">
+              <option value="all">Todos</option>
+              <option value="income">Ingresos</option>
+              <option value="expense">Gastos</option>
+              <option value="chpa">Cachapa</option>
+              <option value="loan">Préstamos</option>
+            </select>
+            <input id="txFilterText" type="text" placeholder="Buscar o fecha..." oninput="renderTransactionsOnly()" style="width:145px;" />
+          </div>
+        </div>
         <div class="table-wrap" id="txTable"></div>
       </div>
     </div>
@@ -486,6 +576,7 @@
 
   <script>
     let currentData = null;
+    const PIN_STORAGE_KEY = 'fin_dashboard_pin';
     const CATEGORIES = [
       'Casa', 'Moto / Gasolina', 'Comida', 'Otros / Antojos', 'Personal / Salidas',
       'Cuotas Cashea', 'Capital Cachapa', 'Préstamos dados',
@@ -495,6 +586,67 @@
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     });
+
+    function escHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function todayCaracasISO() {
+      return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+    }
+
+    function formatDateVE(iso) {
+      if (!iso) return '—';
+      const s = String(iso).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return escHtml(iso);
+      const [y, m, d] = s.split('-');
+      return `${d}/${m}/${y}`;
+    }
+
+    function formatDateTimeVE(iso) {
+      if (!iso) return '';
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return '';
+      return new Intl.DateTimeFormat('es-VE', {
+        timeZone: 'America/Caracas',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      }).format(dt);
+    }
+
+    function formatTimeVE(iso) {
+      if (!iso) return '';
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return '';
+      return new Intl.DateTimeFormat('es-VE', {
+        timeZone: 'America/Caracas',
+        hour: '2-digit',
+        minute: '2-digit'
+      }).format(dt);
+    }
+
+    function initDefaultDates() {
+      const today = todayCaracasISO();
+      document.getElementById('todayDisplay').textContent = `Hoy: ${formatDateVE(today)}`;
+      ['expDate', 'incDate', 'chpaDate', 'loanDate'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && !el.value) el.value = today;
+      });
+    }
+
+    function setGoalYears(years) {
+      const today = todayCaracasISO();
+      const [y, m, d] = today.split('-').map(Number);
+      const targetYear = y + years;
+      document.getElementById('goalDeadline').value = `${targetYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
 
     function fmtNum(val) {
       return numFmt.format(Number(val) || 0);
@@ -534,13 +686,78 @@
       setTimeout(() => { el.style.display = 'none'; el.className = 'toast'; }, 4500);
     }
 
+    function getStoredPin() {
+      return localStorage.getItem(PIN_STORAGE_KEY) || '';
+    }
+
+    function showPinOverlay(errorMsg = '') {
+      const overlay = document.getElementById('pinOverlay');
+      const errEl = document.getElementById('pinError');
+      overlay.style.display = 'flex';
+      if (errorMsg) {
+        errEl.textContent = errorMsg;
+        errEl.style.display = 'block';
+      } else {
+        errEl.style.display = 'none';
+      }
+      setTimeout(() => document.getElementById('pinInput').focus(), 50);
+    }
+
+    function hidePinOverlay() {
+      document.getElementById('pinOverlay').style.display = 'none';
+      document.getElementById('pinError').style.display = 'none';
+    }
+
+    function lockDashboard() {
+      localStorage.removeItem(PIN_STORAGE_KEY);
+      document.getElementById('pinInput').value = '';
+      showPinOverlay();
+    }
+
+    async function unlockDashboard() {
+      const pin = document.getElementById('pinInput').value;
+      if (!pin) {
+        showPinOverlay('Escribe tu clave primero.');
+        return;
+      }
+      try {
+        const res = await fetch('/api/auth/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showPinOverlay(data.error || 'PIN incorrecto.');
+          return;
+        }
+        localStorage.setItem(PIN_STORAGE_KEY, pin);
+        document.getElementById('lockBtn').style.display = 'inline-block';
+        hidePinOverlay();
+        const stateData = await api('/api/state');
+        render(stateData);
+      } catch (err) {
+        showPinOverlay(err.message);
+      }
+    }
+
     async function api(url, method = 'GET', body = null) {
+      const headers = {};
+      if (body) headers['Content-Type'] = 'application/json';
+      const pin = getStoredPin();
+      if (pin) headers['x-dashboard-pin'] = pin;
+
       const res = await fetch(url, {
         method,
-        headers: body ? { 'Content-Type': 'application/json' } : {},
+        headers,
         body: body ? JSON.stringify(body) : null
       });
       const data = await res.json();
+      if (res.status === 401) {
+        localStorage.removeItem(PIN_STORAGE_KEY);
+        showPinOverlay(data.error || 'Ingresa tu PIN para continuar.');
+        throw new Error(data.error || 'PIN requerido');
+      }
       if (!res.ok) throw new Error(data.error || 'Error en la operación');
       return data;
     }
@@ -557,13 +774,13 @@
       for (const id of accSelectors) {
         const el = document.getElementById(id);
         const prev = el.value;
-        el.innerHTML = accounts.map(a => `<option value="${a.id}">${a.name} (${a.currency})</option>`).join('');
+        el.innerHTML = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
         if (prev) el.value = prev;
       }
       ['expCategory', 'casCategory', 'planCategory'].forEach(id => {
         const el = document.getElementById(id);
         if (!el.options.length) {
-          el.innerHTML = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+          el.innerHTML = CATEGORIES.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
         }
       });
     }
@@ -590,12 +807,71 @@
       }
     }
 
+    function calcMonthlyPace(goal) {
+      if (!goal.deadline) return '';
+      const remaining = Math.max(0, Number(goal.targetUsd) - Number(goal.savedUsd || 0));
+      if (remaining <= 0) return 'Meta alcanzada';
+      const nowMs = Date.now() - 4 * 3600 * 1000;
+      const endMs = new Date(`${goal.deadline}T00:00:00Z`).getTime();
+      const monthsLeft = Math.max(1, (endMs - nowMs) / (1000 * 60 * 60 * 24 * 30.4375));
+      const perMonth = remaining / monthsLeft;
+      return `Ritmo sugerido: ~$${fmtNum(perMonth)} / mes`;
+    }
+
+    function renderTransactionsOnly() {
+      if (!currentData) return;
+      const state = currentData.state;
+      const filterType = document.getElementById('txFilterType').value;
+      const search = (document.getElementById('txFilterText').value || '').toLowerCase().trim();
+
+      const reversible = new Set([
+        'expense', 'income', 'chpa_income', 'chpa_investment',
+        'reconcile_loss', 'reconcile_gain', 'balance_adjustment'
+      ]);
+
+      const filtered = (state.transactions || []).filter(t => {
+        if (filterType === 'income' && t.type !== 'income' && t.type !== 'chpa_income') return false;
+        if (filterType === 'expense' && t.type !== 'expense') return false;
+        if (filterType === 'chpa' && t.type !== 'chpa_income' && t.type !== 'chpa_investment') return false;
+        if (filterType === 'loan' && t.type !== 'loan_given' && t.type !== 'loan_repayment') return false;
+        if (search) {
+          const hay = `${t.date} ${formatDateVE(t.date)} ${t.description} ${t.category} ${t.accountName}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+      document.getElementById('txTable').innerHTML = filtered.length === 0
+        ? '<div class="subtitle">Sin movimientos que coincidan.</div>'
+        : `<table><tr><th>Fecha</th><th>Descripción</th><th>Cuenta</th><th>Monto</th><th></th></tr>${
+            filtered.slice(0, 50).map(t => {
+              const timeStr = formatTimeVE(t.createdAt);
+              return `
+                <tr>
+                  <td>
+                    <div>${formatDateVE(t.date)}</div>
+                    ${timeStr ? `<div class="subtitle" style="font-size:0.74rem;">${escHtml(timeStr)}</div>` : ''}
+                  </td>
+                  <td>${escHtml(t.description)}<div class="subtitle">${escHtml(t.category)}</div></td>
+                  <td>${escHtml(t.accountName)}</td>
+                  <td class="${t.amountAccount >= 0 ? 'ok' : 'bad'}">${t.amountAccount >= 0 ? '+' : ''}${fmtNum(t.amountAccount)} ${escHtml(t.currency)}</td>
+                  <td>${reversible.has(t.type) ? `<button class="small secondary" title="Anular y revertir saldo" onclick="deleteTx('${escHtml(t.id)}')">✕</button>` : ''}</td>
+                </tr>
+              `;
+            }).join('')
+          }</table>`;
+    }
+
     function render(data) {
       currentData = data;
       const { state, summary } = data;
       populateSelectors(summary.accounts);
 
       document.getElementById('bcvDisplay').textContent = summary.bcvRate > 0 ? `${fmtNum(summary.bcvRate)} Bs/$` : 'Sin definir';
+      document.getElementById('bcvDateDisplay').textContent = summary.bcvUpdatedAt
+        ? `Actualizada: ${formatDateTimeVE(summary.bcvUpdatedAt)}`
+        : 'Sin fecha de actualización';
+
       const freeEl = document.getElementById('kpiRealFree');
       freeEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
       freeEl.className = 'kpi-val ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd === 0 ? 'warn' : 'bad'));
@@ -619,11 +895,11 @@
         return `
           <div class="account-row">
             <div>
-              <strong>${a.name}</strong>
-              <div style="font-size:0.78rem; color:var(--muted);">Moneda: ${a.currency}</div>
+              <strong>${escHtml(a.name)}</strong>
+              <div style="font-size:0.78rem; color:var(--muted);">Moneda: ${escHtml(a.currency)}</div>
             </div>
             <div style="text-align:right;">
-              <div><strong>${fmtNum(a.balance)} ${a.currency}</strong></div>
+              <div><strong>${fmtNum(a.balance)} ${escHtml(a.currency)}</strong></div>
               <div style="font-size:0.78rem; color:var(--muted);">${eqText}</div>
             </div>
           </div>
@@ -635,60 +911,58 @@
         : `<table><tr><th>Compra</th><th>Vence</th><th>Monto</th><th></th></tr>${
             summary.pendingInstallments.map(q => `
               <tr>
-                <td>${q.debtDescription} (#${q.number})</td>
-                <td>${q.dueDate}</td>
+                <td>${escHtml(q.debtDescription)} (#${q.number})</td>
+                <td>${formatDateVE(q.dueDate)}</td>
                 <td>$${fmtNum(q.amountUsd)}</td>
-                <td><button class="small" onclick="payCashea('${q.debtId}','${q.installmentId}')">Pagar</button></td>
+                <td><button class="small" onclick="payCashea('${escHtml(q.debtId)}','${escHtml(q.installmentId)}')">Pagar</button></td>
               </tr>
             `).join('')
           }</table>`;
 
       document.getElementById('plannedTable').innerHTML = summary.pendingPlannedExpenses.length === 0
         ? '<div class="subtitle">Sin gastos planificados pendientes.</div>'
-        : `<table><tr><th>Concepto</th><th>Categoría</th><th>Estimado</th></tr>${
+        : `<table><tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Estimado</th></tr>${
             summary.pendingPlannedExpenses.map(p => `
-              <tr><td>${p.description}</td><td>${p.category}</td><td>$${fmtNum(p.estimatedUsd)}</td></tr>
+              <tr><td>${formatDateVE(p.createdAt)}</td><td>${escHtml(p.description)}</td><td>${escHtml(p.category)}</td><td>$${fmtNum(p.estimatedUsd)}</td></tr>
             `).join('')
           }</table>`;
 
       document.getElementById('loansTable').innerHTML = summary.openLoans.length === 0
         ? '<div class="subtitle">Nadie te debe dinero ahora.</div>'
-        : `<table><tr><th>Persona</th><th>Debe</th><th></th></tr>${
+        : `<table><tr><th>Fecha</th><th>Persona</th><th>Debe</th><th></th></tr>${
             summary.openLoans.map(l => `
               <tr>
-                <td>${l.personName}</td>
-                <td>${fmtNum(l.remainingAccount)} ${l.currency}</td>
-                <td><button class="small" onclick="repayLoan('${l.id}', '${l.currency}', ${l.remainingAccount})">Cobrar</button></td>
+                <td>${formatDateVE(l.date)}</td>
+                <td>${escHtml(l.personName)}</td>
+                <td>${fmtNum(l.remainingAccount)} ${escHtml(l.currency)}</td>
+                <td><button class="small" onclick="repayLoan('${escHtml(l.id)}', '${escHtml(l.currency)}', ${l.remainingAccount})">Cobrar</button></td>
               </tr>
             `).join('')
           }</table>`;
 
       document.getElementById('goalsList').innerHTML = (state.goals || []).length === 0
         ? '<div class="subtitle">Sin metas creadas.</div>'
-        : (state.goals || []).map(g => `
-            <div class="account-row">
-              <div><strong>${g.name}</strong> ($${fmtNum(g.savedUsd)} / $${fmtNum(g.targetUsd)})</div>
-              <button class="small" onclick="contributeGoal('${g.id}')">+ Aportar</button>
-            </div>
-          `).join('');
+        : (state.goals || []).map(g => {
+            const pct = g.targetUsd > 0 ? Math.min(100, Math.round((g.savedUsd / g.targetUsd) * 100)) : 0;
+            const pace = calcMonthlyPace(g);
+            const metaLine = [
+              g.createdAt ? `Inicio: ${formatDateVE(g.createdAt)}` : '',
+              g.deadline ? `Meta: ${formatDateVE(g.deadline)}` : 'Sin fecha límite',
+              pace
+            ].filter(Boolean).join(' · ');
+            return `
+              <div class="account-row" style="align-items:flex-start;">
+                <div style="flex:1;">
+                  <div><strong>${escHtml(g.name)}</strong> ($${fmtNum(g.savedUsd)} / $${fmtNum(g.targetUsd)} · ${pct}%)</div>
+                  <div class="subtitle" style="font-size:0.76rem;">${escHtml(metaLine)}</div>
+                  <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+                </div>
+                <button class="small" onclick="contributeGoal('${escHtml(g.id)}')">+ Aportar</button>
+              </div>
+            `;
+          }).join('');
 
-      const reversible = new Set([
-        'expense', 'income', 'chpa_income', 'chpa_investment',
-        'reconcile_loss', 'reconcile_gain', 'balance_adjustment'
-      ]);
-      document.getElementById('txTable').innerHTML = (state.transactions || []).length === 0
-        ? '<div class="subtitle">Aún no hay movimientos registrados.</div>'
-        : `<table><tr><th>Fecha</th><th>Descripción</th><th>Cuenta</th><th>Monto</th><th></th></tr>${
-            (state.transactions || []).slice(0, 15).map(t => `
-              <tr>
-                <td>${t.date}</td>
-                <td>${t.description}<div class="subtitle">${t.category}</div></td>
-                <td>${t.accountName}</td>
-                <td class="${t.amountAccount >= 0 ? 'ok' : 'bad'}">${t.amountAccount >= 0 ? '+' : ''}${fmtNum(t.amountAccount)} ${t.currency}</td>
-                <td>${reversible.has(t.type) ? `<button class="small secondary" title="Anular y revertir saldo" onclick="deleteTx('${t.id}')">✕</button>` : ''}</td>
-              </tr>
-            `).join('')
-          }</table>`;
+      renderTransactionsOnly();
     }
 
     async function runAction(url, body, okMsg, clearIds = []) {
@@ -739,7 +1013,8 @@
         inputCurrency: document.getElementById('expCurrency').value,
         amount: document.getElementById('expAmount').value,
         category: document.getElementById('expCategory').value,
-        description: document.getElementById('expDesc').value
+        description: document.getElementById('expDesc').value,
+        date: document.getElementById('expDate').value || undefined
       }, 'Gasto registrado.', ['expAmount', 'expDesc']);
     }
     function submitIncome() {
@@ -749,7 +1024,8 @@
         amount: document.getElementById('incAmount').value,
         payScheduleId: document.getElementById('incSchedule').value || null,
         description: document.getElementById('incDesc').value || 'Ingreso',
-        isChpaReturn: document.getElementById('incIsChpa').checked
+        isChpaReturn: document.getElementById('incIsChpa').checked,
+        date: document.getElementById('incDate').value || undefined
       }, 'Ingreso registrado.', ['incAmount', 'incDesc', 'incIsChpa']);
     }
     function submitCashea() {
@@ -781,7 +1057,8 @@
         inputCurrency: document.getElementById('chpaCurrency').value,
         amount: document.getElementById('chpaAmount').value,
         stockUnitsAdded: document.getElementById('chpaStock').value,
-        description: document.getElementById('chpaDesc').value || 'Inversión Cachapa'
+        description: document.getElementById('chpaDesc').value || 'Inversión Cachapa',
+        date: document.getElementById('chpaDate').value || undefined
       }, 'Capital invertido en Cachapa.', ['chpaAmount', 'chpaDesc']);
     }
     function submitLoan() {
@@ -790,7 +1067,8 @@
         accountId: document.getElementById('loanAccount').value,
         inputCurrency: document.getElementById('loanCurrency').value,
         amount: document.getElementById('loanAmount').value,
-        note: document.getElementById('loanNote').value
+        note: document.getElementById('loanNote').value,
+        date: document.getElementById('loanDate').value || undefined
       }, 'Préstamo registrado.', ['loanPerson', 'loanAmount', 'loanNote']);
     }
     function repayLoan(loanId, currency, maxAmount) {
@@ -802,8 +1080,9 @@
     function submitGoal() {
       runAction('/api/goals', {
         name: document.getElementById('goalName').value,
-        targetUsd: document.getElementById('goalTarget').value
-      }, 'Meta creada.', ['goalName', 'goalTarget']);
+        targetUsd: document.getElementById('goalTarget').value,
+        deadline: document.getElementById('goalDeadline').value || null
+      }, 'Meta creada.', ['goalName', 'goalTarget', 'goalDeadline']);
     }
     function contributeGoal(goalId) {
       const val = prompt('¿Cuánto quieres apartar en $ para esta meta?', '10');
@@ -822,11 +1101,30 @@
       }
     }
     async function loadCheckin() {
-      const data = await api('/api/bot/checkin');
-      document.getElementById('botReply').textContent = data.message;
+      try {
+        const data = await api('/api/bot/checkin');
+        document.getElementById('botReply').textContent = data.message;
+      } catch (err) {
+        document.getElementById('botReply').textContent = '❌ ' + err.message;
+      }
     }
 
-    api('/api/state').then(render).catch(err => showToast(err.message, 'error'));
+    async function boot() {
+      initDefaultDates();
+      try {
+        const authRes = await fetch('/api/auth/status');
+        const authData = await authRes.json();
+        if (authData.pinRequired) {
+          document.getElementById('lockBtn').style.display = 'inline-block';
+        }
+      } catch (_) {}
+
+      api('/api/state').then(render).catch(err => {
+        if (!String(err.message).includes('PIN')) showToast(err.message, 'error');
+      });
+    }
+
+    boot();
   </script>
 </body>
 </html>

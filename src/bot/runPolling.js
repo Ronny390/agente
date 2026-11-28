@@ -1,8 +1,7 @@
 const https = require('https');
 const { loadEnvFile } = require('../config/env');
-const { loadLedger, saveLedger } = require('../storage/ledgerStore');
-const { handleBotCommand } = require('./commandParser');
-const { buildDailyCheckInMessage, sendTelegramMessage } = require('./telegramScaffold');
+const repo = require('../storage/ledgerRepository');
+const { isAuthorizedChat, processTelegramUpdate } = require('./updateProcessor');
 
 function telegramGetUpdates(botToken, offset, timeoutSec = 25) {
   const url = `https://api.telegram.org/bot${botToken}/getUpdates?offset=${offset}&timeout=${timeoutSec}`;
@@ -30,45 +29,26 @@ function telegramGetUpdates(botToken, offset, timeoutSec = 25) {
   });
 }
 
-function isAuthorizedChat(incomingChatId, allowedChatId) {
-  if (!allowedChatId) return true;
-  return String(incomingChatId) === String(allowedChatId).trim();
-}
-
 async function processIncomingMessage({ text, chatId, allowedChatId, botToken }) {
-  if (!isAuthorizedChat(chatId, allowedChatId)) {
-    return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
-  }
-
-  let state = loadLedger();
-  let reply;
-
-  if (String(text || '').trim().toLowerCase() === '/checkin') {
-    reply = buildDailyCheckInMessage(state);
-  } else {
-    try {
-      const result = handleBotCommand(state, text);
-      if (result.state !== state) {
-        saveLedger(result.state);
-      }
-      reply = result.reply;
-    } catch (err) {
-      reply = `❌ ${err.message}`;
+  return processTelegramUpdate(
+    { message: { chat: { id: chatId }, text } },
+    {
+      botToken,
+      allowedChatId,
+      geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+      geminiModel: (process.env.GEMINI_MODEL || '').trim() || undefined
     }
-  }
-
-  if (!allowedChatId) {
-    reply += `\n\n🔒 Tu TELEGRAM_CHAT_ID es: ${chatId}\nAgrégalo a tu archivo .env para bloquear el bot solo para ti.`;
-  }
-
-  const sent = await sendTelegramMessage(botToken, chatId, reply);
-  return { ignored: false, sent, reply };
+  );
 }
 
 async function startPolling() {
   loadEnvFile();
   const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const allowedChatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const geminiModel = (process.env.GEMINI_MODEL || '').trim() || undefined;
+  const dashboardUrl = (process.env.DASHBOARD_URL || '').trim();
+  const hasDashboardPin = Boolean((process.env.DASHBOARD_PIN || '').trim());
 
   if (!botToken || botToken === 'pega_aqui_tu_token_de_botfather') {
     console.error('❌ Falta TELEGRAM_BOT_TOKEN en tu archivo .env (copia .env.example a .env).');
@@ -76,6 +56,13 @@ async function startPolling() {
   }
 
   console.log('🤖 Bot de Telegram conectado por polling.');
+  console.log(repo.isFirestoreEnabled()
+    ? '☁️ Almacenamiento: Firebase Firestore activo.'
+    : '💾 Almacenamiento: JSON local (data/ledger.json).');
+  console.log(geminiApiKey
+    ? '🧠 Gemini API: activo para frases libres y fotos.'
+    : 'ℹ️ Gemini API: desactivado (solo comandos / y consultas básicas).');
+
   if (!allowedChatId) {
     console.log('⚠️ TELEGRAM_CHAT_ID aún no está fijado. Abre tu bot en Telegram y envíale /start para ver tu ID.');
   } else {
@@ -88,19 +75,26 @@ async function startPolling() {
       const updates = await telegramGetUpdates(botToken, offset, 25);
       for (const upd of updates) {
         offset = upd.update_id + 1;
-        const msg = upd.message;
-        if (!msg || !msg.chat || !msg.text) continue;
+        if (!upd.message && !upd.callback_query) continue;
 
-        const chatId = msg.chat.id;
-        console.log(`[Telegram] Mensaje de ${chatId}: ${msg.text}`);
-        const res = await processIncomingMessage({
-          text: msg.text,
-          chatId,
+        if (upd.message && upd.message.chat) {
+          const preview = upd.message.text || (upd.message.photo ? '[Foto]' : '[Mensaje]');
+          console.log(`[Telegram] Mensaje de ${upd.message.chat.id}: ${preview}`);
+        } else if (upd.callback_query && upd.callback_query.message) {
+          console.log(`[Telegram] Botón de ${upd.callback_query.message.chat.id}: ${upd.callback_query.data}`);
+        }
+
+        const res = await processTelegramUpdate(upd, {
+          botToken,
           allowedChatId,
-          botToken
+          geminiApiKey,
+          geminiModel,
+          dashboardUrl,
+          hasDashboardPin
         });
-        if (res.ignored) {
-          console.warn(`🚫 Mensaje ignorado de chat no autorizado: ${chatId}`);
+        if (res.ignored && res.reason === 'UNAUTHORIZED_CHAT') {
+          const senderId = upd.message?.chat?.id || upd.callback_query?.message?.chat?.id;
+          console.warn(`🚫 Evento ignorado de chat no autorizado: ${senderId}`);
         }
       }
     } catch (err) {
