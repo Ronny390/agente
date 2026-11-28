@@ -3,7 +3,8 @@ const { PassThrough } = require('stream');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createRequestHandler } = require('../src/server');
+const serverExport = require('../src/server');
+const { createRequestHandler } = serverExport;
 const { loadEnvFile } = require('../src/config/env');
 const { isAuthorizedChat } = require('../src/bot/runPolling');
 
@@ -105,6 +106,7 @@ async function run() {
     const allowed = await invoke(pinHandler, 'GET', '/api/state', null, { 'x-dashboard-pin': '25390jose' });
     assert.strictEqual(allowed.status, 200);
 
+    assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

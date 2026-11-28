@@ -11,6 +11,9 @@ const { handleBotCommand } = require('./bot/commandParser');
 const { buildDailyCheckInMessage } = require('./bot/telegramScaffold');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
+const webhookHandler = require('../api/webhook');
+const cronHandler = require('../api/cron');
 
 function sendJson(res, statusCode, data) {
   const body = JSON.stringify(data);
@@ -47,7 +50,15 @@ function readJsonBody(req) {
 }
 
 function serveStatic(res, reqPath) {
-  const safePath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+  if (reqPath === '/' || reqPath === '/index.html') {
+    if (!fs.existsSync(INDEX_HTML_PATH)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('No encontrado');
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return fs.createReadStream(INDEX_HTML_PATH).pipe(res);
+  }
+  const safePath = reqPath.replace(/^\/+/, '');
   const fullPath = path.join(PUBLIC_DIR, safePath);
   if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath)) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -117,6 +128,14 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     const pathname = reqUrl.pathname;
 
     try {
+      if (pathname === '/api/webhook') {
+        return await webhookHandler(req, res);
+      }
+
+      if (pathname === '/api/cron') {
+        return await cronHandler(req, res);
+      }
+
       if (req.method === 'GET' && !pathname.startsWith('/api/')) {
         return serveStatic(res, pathname);
       }
@@ -216,4 +235,16 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createAppServer, createRequestHandler };
+let cachedDefaultHandler = null;
+function defaultServerHandler(req, res) {
+  if (!cachedDefaultHandler) {
+    loadEnvFile();
+    cachedDefaultHandler = createRequestHandler();
+  }
+  return cachedDefaultHandler(req, res);
+}
+
+defaultServerHandler.createAppServer = createAppServer;
+defaultServerHandler.createRequestHandler = createRequestHandler;
+
+module.exports = defaultServerHandler;
