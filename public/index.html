@@ -301,6 +301,7 @@
           <button class="tab-btn" onclick="showTab('chpa', this)">Cachapa</button>
           <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
           <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
+          <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
           <button class="tab-btn" onclick="showTab('bot', this)">Bot Telegram</button>
         </div>
 
@@ -534,6 +535,35 @@
           <div id="goalsList" style="margin-top:12px;"></div>
         </div>
 
+        <div id="tab-fixed" class="tab-pane" style="display:none;">
+          <div class="form-grid">
+            <div>
+              <label>Gasto fijo mensual</label>
+              <input id="fixedDesc" type="text" placeholder="Ej. Comida mamá / Internet" />
+            </div>
+            <div>
+              <label>Monto mensual ($)</label>
+              <input id="fixedAmount" type="text" inputmode="decimal" placeholder="100" />
+            </div>
+            <div>
+              <label>Categoría</label>
+              <select id="fixedCategory"></select>
+            </div>
+            <div>
+              <label>Día del mes (aprox.)</label>
+              <input id="fixedDay" type="number" min="1" max="31" value="1" />
+            </div>
+            <div class="full">
+              <button onclick="submitFixed()">Agregar Gasto Fijo</button>
+            </div>
+          </div>
+          <div style="margin-top:12px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label style="margin:0;">Cuenta para pagar fijos:</label>
+            <select id="fixedPayAccount"></select>
+          </div>
+          <div id="fixedList" style="margin-top:10px;"></div>
+        </div>
+
         <div id="tab-bot" class="tab-pane" style="display:none;">
           <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "cachapa") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
           <div class="bot-actions">
@@ -543,6 +573,14 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div class="tx-toolbar" style="margin-bottom:8px;">
+        <h3 style="margin:0;">Proyección del Mes, Gastos Fijos y Metas</h3>
+        <span id="projMonthLabel" class="subtitle"></span>
+      </div>
+      <div id="projectionGrid" class="kpis" style="margin-bottom:0;"></div>
     </div>
 
     <div class="grid-2">
@@ -770,16 +808,17 @@
     }
 
     function populateSelectors(accounts) {
-      const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'casAccount', 'chpaAccount', 'loanAccount'];
+      const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'casAccount', 'chpaAccount', 'loanAccount', 'fixedPayAccount'];
       for (const id of accSelectors) {
         const el = document.getElementById(id);
+        if (!el) continue;
         const prev = el.value;
         el.innerHTML = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
         if (prev) el.value = prev;
       }
-      ['expCategory', 'casCategory', 'planCategory'].forEach(id => {
+      ['expCategory', 'casCategory', 'planCategory', 'fixedCategory'].forEach(id => {
         const el = document.getElementById(id);
-        if (!el.options.length) {
+        if (el && !el.options.length) {
           el.innerHTML = CATEGORIES.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
         }
       });
@@ -963,6 +1002,66 @@
           }).join('');
 
       renderTransactionsOnly();
+      renderFixedAndProjection(data);
+    }
+
+    function renderFixedAndProjection(data) {
+      const { summary, projection } = data;
+      const fixedItems = summary.fixedExpensesStatus || [];
+      document.getElementById('fixedList').innerHTML = fixedItems.length === 0
+        ? '<div class="subtitle">Sin gastos fijos mensuales aún (ej. Comida mamá $100, Internet $38).</div>'
+        : fixedItems.map(f => {
+            const bsTxt = f.amountBs > 0 ? ` (~${fmtNum(f.amountBs)} Bs)` : '';
+            const statusBadge = f.paidThisMonth
+              ? '<span class="ok">✅ Pagado este mes</span>'
+              : '<span class="warn">⏳ Pendiente este mes</span>';
+            return `
+              <div class="account-row" style="align-items:flex-start;">
+                <div style="flex:1;">
+                  <div><strong>${escHtml(f.description)}</strong> — $${fmtNum(f.amountUsd)}/mes${escHtml(bsTxt)}</div>
+                  <div class="subtitle" style="font-size:0.76rem;">Día ${f.dueDay} · ${escHtml(f.category)} · ${statusBadge}</div>
+                </div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                  ${f.paidThisMonth ? '' : `<button class="small" onclick="payFixed('${escHtml(f.id)}', false)">Pagar</button>`}
+                  ${f.paidThisMonth ? '' : `<button class="small secondary" onclick="payFixed('${escHtml(f.id)}', true)" title="Marcar sin descontar saldo">Marcar</button>`}
+                  <button class="small secondary" onclick="deleteFixed('${escHtml(f.id)}')" title="Eliminar fijo">✕</button>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      if (!projection) return;
+      document.getElementById('projMonthLabel').textContent = `Mes actual: ${projection.currentMonth} · Anterior: ${projection.previousMonth}`;
+      const goalMonthlyTxt = projection.totalGoalsMonthlyUsd > 0
+        ? `$${fmtNum(projection.totalGoalsMonthlyUsd)}/mes`
+        : '$0.00/mes';
+      const goalSubTxt = projection.goalsProjection.length > 0
+        ? projection.goalsProjection.map(g => `${g.name}: ~$${fmtNum(g.recommendedPerPayWindowUsd)} por cobro`).join(' · ')
+        : 'Crea una meta con fecha para calcular cuota';
+      const marginClass = projection.projectedFreeAfterFixedAndGoalsUsd > 0 ? 'ok' : (projection.projectedFreeAfterFixedAndGoalsUsd === 0 ? 'warn' : 'bad');
+
+      document.getElementById('projectionGrid').innerHTML = `
+        <div>
+          <div class="kpi-label">Ingresos vs Mes Anterior</div>
+          <div class="kpi-val" style="font-size:1.15rem;">$${fmtNum(projection.incomeThisMonthUsd)}</div>
+          <div class="kpi-sub">Mes pasado: $${fmtNum(projection.incomePrevMonthUsd)} · Gastos mes: $${fmtNum(projection.expensesThisMonthUsd)}</div>
+        </div>
+        <div>
+          <div class="kpi-label">Gastos Fijos del Mes</div>
+          <div class="kpi-val warn" style="font-size:1.15rem;">$${fmtNum(projection.fixedPendingThisMonthUsd)} pend.</div>
+          <div class="kpi-sub">Total fijos: $${fmtNum(projection.fixedMonthlyTotalUsd)}/mes · Libre tras fijos: $${fmtNum(summary.afterFixedThisMonthUsd)}</div>
+        </div>
+        <div>
+          <div class="kpi-label">Ahorro Necesario Metas</div>
+          <div class="kpi-val" style="font-size:1.15rem;">${goalMonthlyTxt}</div>
+          <div class="kpi-sub">${escHtml(goalSubTxt)}${projection.totalGoalsMonthlyBs > 0 ? ` · ~${fmtNum(projection.totalGoalsMonthlyBs)} Bs/mes` : ''}</div>
+        </div>
+        <div>
+          <div class="kpi-label">Margen p/ Nuevo Financiamiento</div>
+          <div class="kpi-val ${marginClass}" style="font-size:1.15rem;">$${fmtNum(projection.projectedFreeAfterFixedAndGoalsUsd)}</div>
+          <div class="kpi-sub">${projection.hasIncomeHistory ? `Base ingreso: $${fmtNum(projection.baselineMonthlyIncomeUsd)} menos fijos, metas y Cashea 30d` : 'Registra tus primeros ingresos para proyectar con precisión'}</div>
+        </div>
+      `;
     }
 
     async function runAction(url, body, okMsg, clearIds = []) {
@@ -1088,6 +1187,26 @@
       const val = prompt('¿Cuánto quieres apartar en $ para esta meta?', '10');
       if (!val) return;
       runAction('/api/goals/contribute', { goalId, amountUsd: val }, 'Aporte guardado en meta.');
+    }
+    function submitFixed() {
+      runAction('/api/fixed', {
+        description: document.getElementById('fixedDesc').value,
+        amountUsd: document.getElementById('fixedAmount').value,
+        category: document.getElementById('fixedCategory').value,
+        dueDay: document.getElementById('fixedDay').value || 1
+      }, 'Gasto fijo mensual agregado.', ['fixedDesc', 'fixedAmount']);
+    }
+    function payFixed(fixedExpenseId, markOnly) {
+      const accountId = document.getElementById('fixedPayAccount').value;
+      runAction('/api/fixed/pay', {
+        fixedExpenseId,
+        accountId,
+        markOnly
+      }, markOnly ? 'Marcado como pagado este mes.' : 'Gasto fijo pagado y descontado.');
+    }
+    function deleteFixed(fixedExpenseId) {
+      if (!confirm('¿Eliminar este gasto fijo mensual?')) return;
+      runAction('/api/fixed/delete', { fixedExpenseId }, 'Gasto fijo eliminado.');
     }
     async function sendBotCmd() {
       try {

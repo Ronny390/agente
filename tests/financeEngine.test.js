@@ -286,4 +286,63 @@ test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () =
   assert.ok(!res.reply.includes('Pedro'));
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/12).`);
+test('Soporta cuenta Binance USDT y migra ledgers viejos sin perder datos', () => {
+  const legacy = engine.createDefaultLedger({ bcvRate: 50 });
+  legacy.accounts = legacy.accounts.filter(a => a.id !== 'binance_usd');
+  delete legacy.fixedExpenses;
+
+  const migrated = engine.normalizeLedger(legacy);
+  assert.strictEqual(migrated.accounts.some(a => a.id === 'binance_usd'), true);
+  assert.ok(Array.isArray(migrated.fixedExpenses));
+
+  const updated = engine.recordIncome(migrated, {
+    accountId: 'binance_usd',
+    amount: 200,
+    inputCurrency: 'USD',
+    description: 'Cobro USDT'
+  });
+  const summary = engine.getFinancialSummary(updated);
+  assert.strictEqual(summary.accounts.find(a => a.id === 'binance_usd').balance, 200);
+});
+
+test('Gastos fijos mensuales y proyeccion de meta $10.000 a 5 años calculan cifras exactas', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'binance_usd', balance: 400 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 10000 }); // $100
+
+  state = engine.recordIncome(state, {
+    accountId: 'binance_usd',
+    amount: 500,
+    inputCurrency: 'USD',
+    description: 'Cobro trabajo noviembre',
+    date: '2026-11-16'
+  });
+
+  state = engine.addFixedExpense(state, { description: 'Comida mamá', amountUsd: 100, category: 'Casa', dueDay: 1 });
+  state = engine.addFixedExpense(state, { description: 'Internet', amountUsd: 38, category: 'Casa', dueDay: 5 });
+  state = engine.addSavingsGoal(state, { name: 'Meta 10 mil', targetUsd: 10000, deadline: '2031-11-28' });
+
+  let summary = engine.getFinancialSummary(state, '2026-11-28');
+  assert.strictEqual(summary.fixedMonthlyTotalUsd, 138);
+  assert.strictEqual(summary.fixedPendingThisMonthUsd, 138);
+  assert.strictEqual(summary.afterFixedThisMonthUsd, 862);
+
+  const internetId = summary.fixedExpensesStatus.find(f => f.description === 'Internet').id;
+  state = engine.payFixedExpense(state, {
+    fixedExpenseId: internetId,
+    accountId: 'bdv_bs',
+    date: '2026-11-28'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 6200);
+
+  summary = engine.getFinancialSummary(state, '2026-11-28');
+  assert.strictEqual(summary.fixedPendingThisMonthUsd, 100);
+
+  const proj = engine.getFinancialProjection(state, '2026-11-28');
+  assert.strictEqual(proj.incomeThisMonthUsd, 500);
+  assert.strictEqual(proj.goalsProjection.length, 1);
+  assert.ok(proj.goalsProjection[0].requiredMonthlyUsd > 160 && proj.goalsProjection[0].requiredMonthlyUsd < 170);
+  assert.ok(proj.projectedFreeAfterFixedAndGoalsUsd > 190);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/14).`);

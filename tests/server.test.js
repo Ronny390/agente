@@ -96,6 +96,26 @@ async function run() {
     const goalState = JSON.parse(goalRes.raw).state;
     assert.strictEqual(goalState.goals[0].deadline, '2031-11-27');
 
+    const fixedRes = await invoke(handler, 'POST', '/api/fixed', {
+      description: 'Internet',
+      amountUsd: 38,
+      category: 'Casa',
+      dueDay: 5
+    });
+    assert.strictEqual(fixedRes.status, 200);
+    const fixedPayload = JSON.parse(fixedRes.raw);
+    assert.strictEqual(fixedPayload.summary.fixedMonthlyTotalUsd, 38);
+    assert.ok(fixedPayload.projection);
+
+    const fixedId = fixedPayload.state.fixedExpenses[0].id;
+    const payFixedRes = await invoke(handler, 'POST', '/api/fixed/pay', {
+      fixedExpenseId: fixedId,
+      accountId: 'bdv_bs',
+      markOnly: false
+    });
+    assert.strictEqual(payFixedRes.status, 200);
+    assert.strictEqual(JSON.parse(payFixedRes.raw).summary.fixedPendingThisMonthUsd, 0);
+
     const pinHandler = createRequestHandler(tmpFile, { dashboardPin: '25390jose' });
     const blocked = await invoke(pinHandler, 'GET', '/api/state');
     assert.strictEqual(blocked.status, 401);

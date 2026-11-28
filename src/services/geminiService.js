@@ -1,12 +1,12 @@
 const https = require('https');
 const { CATEGORIES, parseMoney } = require('../core/financeEngine');
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.8-flash',
-  'gemini-flash-latest',
-  'gemini-2.5-flash-lite'
+  'gemini-3.1-flash-lite'
 ];
 
 const VALID_ACTIONS = new Set([
@@ -15,8 +15,10 @@ const VALID_ACTIONS = new Set([
   'chpa_investment',
   'loan',
   'add_goal',
+  'add_fixed_expense',
   'set_bcv_rate',
   'set_balance',
+  'advise',
   'query',
   'unknown'
 ]);
@@ -36,7 +38,10 @@ const ACCOUNT_MAP = {
   '0134': 'banesco_bs',
   mercantil_bs: 'mercantil_bs',
   mercantil: 'mercantil_bs',
-  '0105': 'mercantil_bs'
+  '0105': 'mercantil_bs',
+  binance_usd: 'binance_usd',
+  binance: 'binance_usd',
+  usdt: 'binance_usd'
 };
 
 function todayCaracasISO() {
@@ -150,6 +155,32 @@ function normalizeGeminiDraft(raw) {
     };
   }
 
+  if (action === 'add_fixed_expense') {
+    const description = String(raw.description || raw.name || '').trim();
+    const amountUsd = parseMoney(raw.amountUsd ?? raw.amount);
+    if (!description || !Number.isFinite(amountUsd) || amountUsd <= 0) {
+      return {
+        action: 'unknown',
+        reply: 'Para agregar un gasto fijo mensual dime el concepto y el monto en $ (ej. "gasto fijo de 38$ internet").'
+      };
+    }
+    const dueDay = parseInt(raw.dueDay, 10);
+    return {
+      action: 'add_fixed_expense',
+      description,
+      amountUsd,
+      category: normalizeCategory(raw.category || 'Casa'),
+      dueDay: Number.isFinite(dueDay) && dueDay >= 1 && dueDay <= 31 ? dueDay : 1
+    };
+  }
+
+  if (action === 'advise') {
+    return {
+      action: 'advise',
+      question: String(raw.question || raw.reply || 'Analiza mi situación financiera actual y mi meta.').trim()
+    };
+  }
+
   const accountId = normalizeAccountId(raw.accountId || raw.account);
   const amount = parseMoney(raw.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -245,6 +276,7 @@ function buildSystemPrompt() {
     '- "bdv_bs": Banco de Venezuela / BDV / código 0102',
     '- "banesco_bs": Banesco / código 0134',
     '- "mercantil_bs": Mercantil / código 0105',
+    '- "binance_usd": Binance / USDT / cripto',
     '- null: si el mensaje o imagen no deja claro qué cuenta/banco se usó',
     '',
     `Categorías válidas para expense: ${CATEGORIES.join(', ')}`,
@@ -265,20 +297,22 @@ function buildSystemPrompt() {
     `3) Inversión Cachapa: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Saco de jojoto","stockUnitsAdded":0,"date":"${today}"}`,
     `4) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
     '5) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
-    '6) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
-    '7) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
-    '8) Consulta: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
-    '9) No claro: {"action":"unknown","reply":"Mensaje corto pidiendo el dato que falta"}'
+    '6) Nuevo Gasto Fijo Mensual (internet, comida mamá, alquiler, suscripción fija): {"action":"add_fixed_expense","description":"Comida mamá","amountUsd":100,"category":"Casa","dueDay":1}',
+    '7) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
+    '8) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
+    '9) Consulta rápida de saldos/estado: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
+    '10) Pregunta de asesoría / planificación / cuánto ahorrar este mes / financiamiento / meta: {"action":"advise","question":"texto de la pregunta del usuario"}',
+    '11) No claro: {"action":"unknown","reply":"Mensaje corto pidiendo el dato que falta"}'
   ].join('\n');
 }
 
-function callGeminiGenerateContent({ apiKey, model, parts, timeoutMs = 15000 }) {
+function callGeminiGenerateContent({ apiKey, model, systemPrompt, parts, responseMimeType = 'application/json', timeoutMs = 9000 }) {
   const targetModel = model || DEFAULT_GEMINI_MODEL;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const payload = JSON.stringify({
     systemInstruction: {
-      parts: [{ text: buildSystemPrompt() }]
+      parts: [{ text: systemPrompt || buildSystemPrompt() }]
     },
     contents: [
       {
@@ -287,8 +321,8 @@ function callGeminiGenerateContent({ apiKey, model, parts, timeoutMs = 15000 }) 
       }
     ],
     generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json'
+      temperature: responseMimeType === 'application/json' ? 0.1 : 0.35,
+      responseMimeType
     }
   });
 
@@ -343,6 +377,22 @@ function callGeminiGenerateContent({ apiKey, model, parts, timeoutMs = 15000 }) 
   });
 }
 
+async function callWithModelFallback({ apiKey, model, systemPrompt, parts, responseMimeType = 'application/json' }) {
+  const modelsToTry = model ? [model] : FALLBACK_GEMINI_MODELS;
+  let lastError = null;
+  for (const candidateModel of modelsToTry) {
+    try {
+      return await callGeminiGenerateContent({ apiKey, model: candidateModel, systemPrompt, parts, responseMimeType });
+    } catch (err) {
+      lastError = err;
+      const msg = String(err.message || '').toLowerCase();
+      const isRetryable = msg.includes('high demand') || msg.includes('timeout') || msg.includes('tiempo de espera') || msg.includes('429') || msg.includes('503') || msg.includes('no longer available');
+      if (!isRetryable) throw err;
+    }
+  }
+  throw lastError;
+}
+
 async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType }) {
   if (!apiKey) {
     throw new Error('Falta GEMINI_API_KEY en la configuración.');
@@ -368,21 +418,46 @@ async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType }) 
     return { action: 'unknown', reply: 'Envía un texto o una foto para analizar.' };
   }
 
-  const modelsToTry = model ? [model] : FALLBACK_GEMINI_MODELS;
-  let lastError = null;
-  for (const candidateModel of modelsToTry) {
-    try {
-      const rawText = await callGeminiGenerateContent({ apiKey, model: candidateModel, parts });
-      const parsedJson = extractJsonFromText(rawText);
-      return normalizeGeminiDraft(parsedJson);
-    } catch (err) {
-      lastError = err;
-      const msg = String(err.message || '').toLowerCase();
-      const isRetryable = msg.includes('high demand') || msg.includes('timeout') || msg.includes('tiempo de espera') || msg.includes('429') || msg.includes('503') || msg.includes('no longer available');
-      if (!isRetryable) throw err;
-    }
+  const rawText = await callWithModelFallback({ apiKey, model, parts, responseMimeType: 'application/json' });
+  const parsedJson = extractJsonFromText(rawText);
+  return normalizeGeminiDraft(parsedJson);
+}
+
+async function askFinancialAdvisor({ apiKey, model, question, summary, projection }) {
+  if (!apiKey) {
+    throw new Error('Falta GEMINI_API_KEY en la configuración.');
   }
-  throw lastError;
+  const systemPrompt = [
+    'Eres un asesor financiero personal honesto y práctico para un usuario en Venezuela que maneja $ efectivo, bancos en Bs (BDV, Banesco, Mercantil) y Binance USDT.',
+    'REGLA ESTRICTA: Usa ÚNICAMENTE las cifras reales calculadas que te entrego en el JSON. Nunca inventes saldos, ni tasas, ni montos.',
+    'Si falta historial de meses pasados o aún hay saldos en 0, dilo honestamente y usa los datos reales disponibles.',
+    'Responde en español claro, directo y accionable (máximo 12 líneas), indicando montos en $ / USDT y su equivalente en Bs si la tasa BCV > 0.',
+    'Si pregunta por metas o financiamientos (como Cashea), evalúa si tiene holgura después de gastos fijos mensuales y ahorro de meta.'
+  ].join('\n');
+
+  const contextPayload = JSON.stringify({
+    pregunta: question,
+    resumenActual: {
+      bcvRate: summary.bcvRate,
+      cuentas: summary.accounts,
+      totalLiquidoUsd: summary.totalLiquidUsdEquivalent,
+      disponibleLibreRealUsd: summary.realAvailableUsd,
+      gastosFijosMensualesUsd: summary.fixedMonthlyTotalUsd,
+      gastosFijosPendientesMesUsd: summary.fixedPendingThisMonthUsd,
+      libreTrasFijosMesUsd: summary.afterFixedThisMonthUsd,
+      casheaPendienteUsd: summary.casheaPendingUsd,
+      porCobrarUsd: summary.receivablesUsd
+    },
+    proyeccion: projection
+  }, null, 2);
+
+  return callWithModelFallback({
+    apiKey,
+    model,
+    systemPrompt,
+    parts: [{ text: contextPayload }],
+    responseMimeType: 'text/plain'
+  });
 }
 
 module.exports = {
@@ -391,5 +466,6 @@ module.exports = {
   normalizeAccountId,
   normalizeGeminiDraft,
   extractJsonFromText,
-  interpretMessage
+  interpretMessage,
+  askFinancialAdvisor
 };

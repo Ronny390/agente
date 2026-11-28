@@ -8,7 +8,9 @@ const ACCOUNT_ALIASES = {
   bdv: 'bdv_bs',
   venezuela: 'bdv_bs',
   banesco: 'banesco_bs',
-  mercantil: 'mercantil_bs'
+  mercantil: 'mercantil_bs',
+  binance: 'binance_usd',
+  usdt: 'binance_usd'
 };
 
 function resolveAccountAlias(token) {
@@ -35,6 +37,10 @@ function formatSummaryText(summary) {
   lines.push(`🛠️ Gastos planificados pendientes: $${summary.plannedPendingUsd}`);
   lines.push(`🏠 Reservado Casa: $${summary.houseReservedUsd}`);
   lines.push(`✅ *Disponible libre real:* $${summary.realAvailableUsd}`);
+  if (summary.fixedMonthlyTotalUsd > 0) {
+    lines.push(`📅 Gastos fijos pendientes este mes: $${summary.fixedPendingThisMonthUsd} (de $${summary.fixedMonthlyTotalUsd}/mes)`);
+    lines.push(`🧮 Libre tras fijos del mes: $${summary.afterFixedThisMonthUsd}`);
+  }
   lines.push('');
   lines.push(`🤝 Te deben (préstamos): ~$${summary.receivablesUsd}`);
   lines.push(`🌽 Capital en Cachapa por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia: $${summary.chpa.netProfitUsd}`);
@@ -77,6 +83,7 @@ function handleNaturalQuery(state, text) {
         '',
         '• `/saldo` — Ver cuentas y disponible real',
         '• `/dashboard` — Abrir el panel web',
+        '• `/proyeccion` — Ver meta mensual y gastos fijos',
         '• `/bcv` — Actualizar tasa BCV en vivo',
         '• `/tasa monto` — Actualizar tasa BCV',
         '• `/gasto monto cuenta motivo` — Registrar gasto',
@@ -84,10 +91,14 @@ function handleNaturalQuery(state, text) {
         '• `/cachapa monto cuenta motivo` — Invertir en Cachapa',
         '• `/preste monto cuenta persona` — Registrar préstamo',
         '',
-        'Cuentas: `efectivo`, `bdv`, `banesco`, `mercantil`',
+        'Cuentas: `efectivo`, `bdv`, `banesco`, `mercantil`, `binance`',
         'Consultas: "cuanto tengo", "cashea", "cachapa", "quien me debe"'
       ].join('\n')
     };
+  }
+
+  if (/(ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
+    return null;
   }
 
   if (/(cashea|cuota|debo|deuda)/.test(lower)) {

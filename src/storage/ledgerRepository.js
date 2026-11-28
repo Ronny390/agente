@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { createDefaultLedger } = require('../core/financeEngine');
+const { createDefaultLedger, normalizeLedger } = require('../core/financeEngine');
 const { DEFAULT_DATA_PATH, loadLedger, saveLedger } = require('./ledgerStore');
 const firestore = require('./firestoreStore');
 
@@ -34,12 +34,12 @@ function writeLocalDrafts(draftsPath, map) {
 async function loadLedgerAsync(localPath = DEFAULT_DATA_PATH) {
   const creds = firestore.loadFirebaseCredentials();
   if (!creds) {
-    return loadLedger(localPath);
+    return normalizeLedger(loadLedger(localPath));
   }
 
   const remote = await firestore.getDocument(creds, LEDGER_COLLECTION, LEDGER_DOC_ID);
   if (remote && remote.state) {
-    return remote.state;
+    return normalizeLedger(remote.state);
   }
 
   const initial = fs.existsSync(localPath) ? loadLedger(localPath) : createDefaultLedger();

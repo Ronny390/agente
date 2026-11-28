@@ -1,7 +1,7 @@
 const engine = require('../core/financeEngine');
 const repo = require('../storage/ledgerRepository');
 const { fetchBcvRate } = require('../services/bcvService');
-const { interpretMessage } = require('../services/geminiService');
+const { interpretMessage, askFinancialAdvisor } = require('../services/geminiService');
 const { handleBotCommand } = require('./commandParser');
 const {
   buildDailyCheckInMessage,
@@ -15,7 +15,8 @@ const ACCOUNT_LABELS = {
   efectivo_usd: '💵 Efectivo $',
   bdv_bs: '🏛️ Banco de Venezuela',
   banesco_bs: '🟢 Banesco',
-  mercantil_bs: '🔵 Mercantil'
+  mercantil_bs: '🔵 Mercantil',
+  binance_usd: '🟡 Binance (USDT)'
 };
 
 function isAuthorizedChat(incomingChatId, allowedChatId) {
@@ -59,6 +60,18 @@ function formatDraftPreview(draft) {
       `• Fecha límite: *${draft.deadline ? formatDateDisplay(draft.deadline) : 'Sin fecha definida'}*`,
       '',
       '¿Confirmas crear esta meta?'
+    ].join('\n');
+  }
+
+  if (draft.action === 'add_fixed_expense') {
+    return [
+      '📅 *Confirmar gasto fijo mensual*',
+      `• Concepto: *${escapeMd(draft.description)}*`,
+      `• Monto mensual: *$${draft.amountUsd}*`,
+      `• Categoría: ${escapeMd(draft.category || 'Casa')}`,
+      `• Día estimado del mes: *${draft.dueDay || 1}*`,
+      '',
+      '¿Confirmas agregar este gasto fijo?'
     ].join('\n');
   }
 
@@ -113,12 +126,15 @@ function buildAccountPickerRows(draftId) {
     [
       { text: '🟢 Banesco', callback_data: `draft:set_account:${draftId}:banesco_bs` },
       { text: '🔵 Mercantil', callback_data: `draft:set_account:${draftId}:mercantil_bs` }
+    ],
+    [
+      { text: '🟡 Binance (USDT)', callback_data: `draft:set_account:${draftId}:binance_usd` }
     ]
   ];
 }
 
 function draftRequiresAccount(action) {
-  return action !== 'set_bcv_rate' && action !== 'add_goal';
+  return action !== 'set_bcv_rate' && action !== 'add_goal' && action !== 'add_fixed_expense';
 }
 
 function buildDraftKeyboard(draft, forceAccountPicker = false) {
@@ -162,6 +178,20 @@ function executeDraftAction(state, draft) {
     return {
       next,
       message: `🎯 Meta creada: *${escapeMd(draft.name)}* por *$${draft.targetUsd}*${dateTxt}.`
+    };
+  }
+
+  if (draft.action === 'add_fixed_expense') {
+    const next = engine.addFixedExpense(state, {
+      description: draft.description,
+      amountUsd: draft.amountUsd,
+      category: draft.category || 'Casa',
+      dueDay: draft.dueDay || 1
+    });
+    const summary = engine.getFinancialSummary(next);
+    return {
+      next,
+      message: `📅 Gasto fijo agregado: *${escapeMd(draft.description)}* ($${draft.amountUsd}/mes).\nTotal fijos mensuales: *$${summary.fixedMonthlyTotalUsd}*.`
     };
   }
 
@@ -285,8 +315,23 @@ async function handleGeminiIntent({
   localLedgerPath,
   config,
   storage,
-  sendMessage
+  sendMessage,
+  adviseFn
 }) {
+  if (draftIntent.action === 'advise') {
+    const summary = engine.getFinancialSummary(state);
+    const projection = engine.getFinancialProjection(state);
+    const reply = await adviseFn({
+      apiKey: config.geminiApiKey,
+      model: config.geminiModel,
+      question: draftIntent.question,
+      summary,
+      projection
+    });
+    const sent = await sendMessage(botToken, chatId, reply, { parseMode: null });
+    return { ignored: false, sent, reply };
+  }
+
   if (draftIntent.action === 'query') {
     if (draftIntent.queryType === 'dashboard') {
       return sendDashboardLink(botToken, chatId, config, sendMessage);
@@ -456,6 +501,27 @@ async function handleIncomingMessage(msg, config, deps) {
     return { ignored: false, sent, reply };
   }
 
+  if (!hasPhoto && (lowerCmd === '/proyeccion' || lowerCmd === '/proyección' || lowerCmd === '/plan')) {
+    const proj = engine.getFinancialProjection(state);
+    const lines = [
+      `📈 *Proyección ${proj.currentMonth}* (Tasa BCV: ${proj.bcvRate > 0 ? `${proj.bcvRate} Bs/$` : 'Sin definir'})`,
+      `• Ingresos este mes: *$${proj.incomeThisMonthUsd}* (mes anterior: $${proj.incomePrevMonthUsd})`,
+      `• Gastos este mes: *$${proj.expensesThisMonthUsd}*`,
+      `• Gastos fijos mensuales: *$${proj.fixedMonthlyTotalUsd}* (pendientes este mes: *$${proj.fixedPendingThisMonthUsd}*)`,
+      `• Cashea próximos 30 días: *$${proj.casheaDueNext30DaysUsd}*`
+    ];
+    if (proj.goalsProjection.length > 0) {
+      lines.push('');
+      lines.push('🎯 *Metas activas:*');
+      for (const g of proj.goalsProjection) {
+        const bsTxt = g.requiredMonthlyBs > 0 ? ` (~${g.requiredMonthlyBs} Bs)` : '';
+        lines.push(`• ${escapeMd(g.name)}: faltan *$${g.remainingUsd}* → guardar *$${g.requiredMonthlyUsd}/mes*${bsTxt} (~$${g.recommendedPerPayWindowUsd} por cobro)`);
+      }
+    }
+    const sent = await deps.sendMessage(botToken, chatId, lines.join('\n'));
+    return { ignored: false, sent, reply: lines.join('\n') };
+  }
+
   if (!hasPhoto && lowerCmd === '/bcv') {
     const bcv = await deps.fetchBcvRate();
     let reply;
@@ -526,7 +592,8 @@ async function handleIncomingMessage(msg, config, deps) {
       localLedgerPath,
       config,
       storage: deps.storage,
-      sendMessage: deps.sendMessage
+      sendMessage: deps.sendMessage,
+      adviseFn: deps.askFinancialAdvisor
     });
   } catch (err) {
     const reply = `❌ No pude procesar el mensaje con Gemini: ${escapeMd(err.message)}`;
@@ -540,6 +607,7 @@ async function processTelegramUpdate(update, config = {}, customDeps = {}) {
     storage: customDeps.storage || repo,
     fetchBcvRate: customDeps.fetchBcvRate || fetchBcvRate,
     interpretMessage: customDeps.interpretMessage || interpretMessage,
+    askFinancialAdvisor: customDeps.askFinancialAdvisor || askFinancialAdvisor,
     sendMessage: customDeps.sendMessage || sendTelegramMessage,
     editMessage: customDeps.editMessage || editTelegramMessage,
     answerCallbackQuery: customDeps.answerCallbackQuery || answerCallbackQuery,

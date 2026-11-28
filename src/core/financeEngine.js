@@ -107,7 +107,8 @@ function createDefaultLedger(options = {}) {
       { id: 'efectivo_usd', name: 'Efectivo $', currency: 'USD', balance: 0 },
       { id: 'bdv_bs', name: 'Banco de Venezuela', currency: 'Bs', balance: 0 },
       { id: 'banesco_bs', name: 'Banesco', currency: 'Bs', balance: 0 },
-      { id: 'mercantil_bs', name: 'Mercantil', currency: 'Bs', balance: 0 }
+      { id: 'mercantil_bs', name: 'Mercantil', currency: 'Bs', balance: 0 },
+      { id: 'binance_usd', name: 'Binance (USDT / $)', currency: 'USD', balance: 0 }
     ],
     paySchedule: cloneState(DEFAULT_PAY_SCHEDULE),
     houseReservedUsd: 0,
@@ -120,14 +121,39 @@ function createDefaultLedger(options = {}) {
     },
     casheaDebts: [],
     plannedExpenses: [],
+    fixedExpenses: [],
     loans: [],
     goals: [],
     transactions: []
   };
 }
 
+/**
+ * Garantiza que ledgers antiguos (ej. ya guardados en Firestore) incorporen Binance y fixedExpenses sin perder datos.
+ */
+function normalizeLedger(state) {
+  if (!state || typeof state !== 'object') return createDefaultLedger();
+  const next = cloneState(state);
+  if (!Array.isArray(next.accounts)) next.accounts = [];
+  if (!next.accounts.some(a => a.id === 'binance_usd')) {
+    next.accounts.push({ id: 'binance_usd', name: 'Binance (USDT / $)', currency: 'USD', balance: 0 });
+  }
+  if (!Array.isArray(next.fixedExpenses)) next.fixedExpenses = [];
+  if (!Array.isArray(next.casheaDebts)) next.casheaDebts = [];
+  if (!Array.isArray(next.plannedExpenses)) next.plannedExpenses = [];
+  if (!Array.isArray(next.loans)) next.loans = [];
+  if (!Array.isArray(next.goals)) next.goals = [];
+  if (!Array.isArray(next.transactions)) next.transactions = [];
+  return next;
+}
+
 function findAccount(state, accountId) {
   const account = (state.accounts || []).find(a => a.id === accountId);
+  if (!account && accountId === 'binance_usd' && Array.isArray(state.accounts)) {
+    const binanceAcc = { id: 'binance_usd', name: 'Binance (USDT / $)', currency: 'USD', balance: 0 };
+    state.accounts.push(binanceAcc);
+    return binanceAcc;
+  }
   if (!account) {
     const err = new Error(`La cuenta "${accountId}" no existe.`);
     err.code = 'ACCOUNT_NOT_FOUND';
@@ -888,7 +914,89 @@ function contributeToGoal(state, { goalId, amountUsd }) {
 /**
  * Calcula la fotografía financiera exacta y determinista de todo el sistema.
  */
-function getFinancialSummary(state) {
+function addFixedExpense(state, { description, amountUsd, category = 'Casa', dueDay = 1 }) {
+  if (!description || !String(description).trim()) {
+    const err = new Error('Debes indicar la descripción del gasto fijo mensual.');
+    err.code = 'MISSING_DESCRIPTION';
+    throw err;
+  }
+  const amount = assertPositiveAmount(amountUsd, 'monto mensual');
+  const parsedDay = parseInt(dueDay, 10);
+  const safeDay = Number.isFinite(parsedDay) && parsedDay >= 1 && parsedDay <= 31 ? parsedDay : 1;
+  const next = normalizeLedger(state);
+
+  next.fixedExpenses.push({
+    id: createId('fix'),
+    description: String(description).trim(),
+    category,
+    amountUsd: amount,
+    dueDay: safeDay,
+    active: true,
+    paidMonths: [],
+    createdAt: todayISO()
+  });
+
+  return next;
+}
+
+function payFixedExpense(state, { fixedExpenseId, accountId = null, monthKey = null, markOnly = false, date = null }) {
+  const targetDate = date || todayISO();
+  const targetMonth = monthKey || targetDate.slice(0, 7);
+  let next = normalizeLedger(state);
+  const item = next.fixedExpenses.find(f => f.id === fixedExpenseId && f.active !== false);
+  if (!item) {
+    const err = new Error('Gasto fijo no encontrado.');
+    err.code = 'FIXED_NOT_FOUND';
+    throw err;
+  }
+  if (!Array.isArray(item.paidMonths)) item.paidMonths = [];
+  if (item.paidMonths.includes(targetMonth)) {
+    const err = new Error(`Este gasto fijo ya fue marcado como pagado en ${targetMonth}.`);
+    err.code = 'ALREADY_PAID';
+    throw err;
+  }
+
+  if (!markOnly) {
+    if (!accountId) {
+      const err = new Error('Elige con qué cuenta pagaste este gasto fijo.');
+      err.code = 'ACCOUNT_NOT_FOUND';
+      throw err;
+    }
+    next = recordExpense(next, {
+      accountId,
+      amount: item.amountUsd,
+      inputCurrency: 'USD',
+      category: item.category || 'Casa',
+      description: `${item.description} (${targetMonth})`,
+      date: targetDate
+    });
+    const updatedItem = next.fixedExpenses.find(f => f.id === fixedExpenseId);
+    if (!Array.isArray(updatedItem.paidMonths)) updatedItem.paidMonths = [];
+    updatedItem.paidMonths.push(targetMonth);
+    return next;
+  }
+
+  item.paidMonths.push(targetMonth);
+  return next;
+}
+
+function removeFixedExpense(state, fixedExpenseId) {
+  const next = normalizeLedger(state);
+  const idx = next.fixedExpenses.findIndex(f => f.id === fixedExpenseId);
+  if (idx === -1) {
+    const err = new Error('Gasto fijo no encontrado.');
+    err.code = 'FIXED_NOT_FOUND';
+    throw err;
+  }
+  next.fixedExpenses.splice(idx, 1);
+  return next;
+}
+
+function getFinancialSummary(state, referenceDate = null) {
+  const normalized = normalizeLedger(state);
+  const refDate = referenceDate || todayISO();
+  const currentMonth = refDate.slice(0, 7);
+  state = normalized;
   const rate = Number(state.bcvRate) > 0 ? round2(state.bcvRate) : 0;
 
   let totalUsdCash = 0;
@@ -954,7 +1062,25 @@ function getFinancialSummary(state) {
 
   const houseReservedUsd = round2(state.houseReservedUsd || 0);
   const committedUsd = round2(casheaPendingUsd + plannedPendingUsd + houseReservedUsd + goalsSavedUsd);
+  const activeFixed = (state.fixedExpenses || []).filter(f => f.active !== false);
+  const fixedExpensesStatus = activeFixed.map(f => {
+    const paidThisMonth = Array.isArray(f.paidMonths) && f.paidMonths.includes(currentMonth);
+    return {
+      id: f.id,
+      description: f.description,
+      category: f.category || 'Casa',
+      amountUsd: round2(f.amountUsd),
+      amountBs: rate > 0 ? round2(f.amountUsd * rate) : 0,
+      dueDay: f.dueDay || 1,
+      paidThisMonth
+    };
+  });
+  const fixedMonthlyTotalUsd = round2(fixedExpensesStatus.reduce((s, f) => s + f.amountUsd, 0));
+  const fixedPendingThisMonthUsd = round2(
+    fixedExpensesStatus.filter(f => !f.paidThisMonth).reduce((s, f) => s + f.amountUsd, 0)
+  );
   const realAvailableUsd = round2(totalLiquidUsdEquivalent - committedUsd);
+  const afterFixedThisMonthUsd = round2(realAvailableUsd - fixedPendingThisMonthUsd);
 
   return {
     bcvRate: rate,
@@ -972,6 +1098,11 @@ function getFinancialSummary(state) {
     goalsSavedUsd,
     committedUsd,
     realAvailableUsd,
+    fixedMonthlyTotalUsd,
+    fixedPendingThisMonthUsd,
+    fixedExpensesStatus,
+    afterFixedThisMonthUsd,
+    currentMonth,
     receivablesUsd,
     openLoans,
     chpa: cloneState(state.chpa)
@@ -981,6 +1112,111 @@ function getFinancialSummary(state) {
 /**
  * Anula y elimina un movimiento erróneo, revirtiendo su impacto exacto en la cuenta.
  */
+/**
+ * Calcula proyección mensual determinista para metas a largo plazo, gastos fijos y capacidad de financiamiento.
+ */
+function getFinancialProjection(state, referenceDate = null) {
+  const normalized = normalizeLedger(state);
+  const refDate = referenceDate || todayISO();
+  const currentMonth = refDate.slice(0, 7);
+  const [yNum, mNum] = currentMonth.split('-').map(Number);
+  const prevDt = new Date(Date.UTC(yNum, mNum - 2, 1));
+  const previousMonth = prevDt.toISOString().slice(0, 7);
+
+  const summary = getFinancialSummary(normalized, refDate);
+  const monthlyStats = {};
+
+  for (const tx of normalized.transactions || []) {
+    const mk = String(tx.date || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+    if (!monthlyStats[mk]) monthlyStats[mk] = { incomeUsd: 0, expenseUsd: 0 };
+    if (tx.type === 'income' || tx.type === 'chpa_income') {
+      monthlyStats[mk].incomeUsd = round2(monthlyStats[mk].incomeUsd + (Number(tx.amountUsd) || 0));
+    } else if (tx.type === 'expense' || tx.type === 'cashea_payment' || tx.type === 'reconcile_loss') {
+      monthlyStats[mk].expenseUsd = round2(monthlyStats[mk].expenseUsd + (Number(tx.amountUsd) || 0));
+    }
+  }
+
+  const incomeThisMonthUsd = monthlyStats[currentMonth] ? monthlyStats[currentMonth].incomeUsd : 0;
+  const expensesThisMonthUsd = monthlyStats[currentMonth] ? monthlyStats[currentMonth].expenseUsd : 0;
+  const incomePrevMonthUsd = monthlyStats[previousMonth] ? monthlyStats[previousMonth].incomeUsd : 0;
+  const expensesPrevMonthUsd = monthlyStats[previousMonth] ? monthlyStats[previousMonth].expenseUsd : 0;
+
+  const monthsWithIncome = Object.values(monthlyStats).filter(m => m.incomeUsd > 0);
+  const averageMonthlyIncomeUsd = monthsWithIncome.length > 0
+    ? round2(monthsWithIncome.reduce((s, m) => s + m.incomeUsd, 0) / monthsWithIncome.length)
+    : 0;
+
+  const cutoff30 = addDaysISO(refDate, 30);
+  const casheaDueNext30DaysUsd = round2(
+    summary.pendingInstallments
+      .filter(q => String(q.dueDate) <= cutoff30)
+      .reduce((s, q) => s + q.amountUsd, 0)
+  );
+
+  const refMs = new Date(`${refDate}T00:00:00Z`).getTime();
+  const goalsProjection = (normalized.goals || [])
+    .filter(g => g.status === 'active')
+    .map(g => {
+      const remainingUsd = round2(Math.max(0, Number(g.targetUsd) - Number(g.savedUsd || 0)));
+      let monthsRemaining = null;
+      let requiredMonthlyUsd = 0;
+      if (g.deadline && /^\d{4}-\d{2}-\d{2}$/.test(g.deadline)) {
+        const endMs = new Date(`${g.deadline}T00:00:00Z`).getTime();
+        monthsRemaining = Math.max(1, Math.round(((endMs - refMs) / (1000 * 60 * 60 * 24 * 30.4375)) * 10) / 10);
+        requiredMonthlyUsd = remainingUsd > 0 ? round2(remainingUsd / monthsRemaining) : 0;
+      }
+      const requiredMonthlyBs = summary.bcvRate > 0 ? round2(requiredMonthlyUsd * summary.bcvRate) : 0;
+      const recommendedPerPayWindowUsd = requiredMonthlyUsd > 0 ? round2(requiredMonthlyUsd / 3) : 0;
+      return {
+        id: g.id,
+        name: g.name,
+        targetUsd: round2(g.targetUsd),
+        savedUsd: round2(g.savedUsd || 0),
+        remainingUsd,
+        deadline: g.deadline || null,
+        monthsRemaining,
+        requiredMonthlyUsd,
+        requiredMonthlyBs,
+        recommendedPerPayWindowUsd
+      };
+    });
+
+  const totalGoalsMonthlyUsd = round2(goalsProjection.reduce((s, g) => s + g.requiredMonthlyUsd, 0));
+  const totalGoalsMonthlyBs = summary.bcvRate > 0 ? round2(totalGoalsMonthlyUsd * summary.bcvRate) : 0;
+  const monthlyRequiredTotalUsd = round2(summary.fixedMonthlyTotalUsd + totalGoalsMonthlyUsd);
+
+  const baselineMonthlyIncomeUsd = incomeThisMonthUsd > 0 ? Math.max(incomeThisMonthUsd, averageMonthlyIncomeUsd) : averageMonthlyIncomeUsd;
+  const projectedFreeAfterFixedAndGoalsUsd = round2(
+    baselineMonthlyIncomeUsd - summary.fixedMonthlyTotalUsd - totalGoalsMonthlyUsd - casheaDueNext30DaysUsd
+  );
+
+  return {
+    today: refDate,
+    currentMonth,
+    previousMonth,
+    bcvRate: summary.bcvRate,
+    incomeThisMonthUsd,
+    expensesThisMonthUsd,
+    netThisMonthUsd: round2(incomeThisMonthUsd - expensesThisMonthUsd),
+    incomePrevMonthUsd,
+    expensesPrevMonthUsd,
+    averageMonthlyIncomeUsd,
+    hasIncomeHistory: monthsWithIncome.length > 0,
+    fixedMonthlyTotalUsd: summary.fixedMonthlyTotalUsd,
+    fixedPendingThisMonthUsd: summary.fixedPendingThisMonthUsd,
+    fixedExpensesStatus: summary.fixedExpensesStatus,
+    casheaPendingUsd: summary.casheaPendingUsd,
+    casheaDueNext30DaysUsd,
+    goalsProjection,
+    totalGoalsMonthlyUsd,
+    totalGoalsMonthlyBs,
+    monthlyRequiredTotalUsd,
+    baselineMonthlyIncomeUsd,
+    projectedFreeAfterFixedAndGoalsUsd
+  };
+}
+
 function deleteTransaction(state, transactionId) {
   const next = cloneState(state);
   const idx = (next.transactions || []).findIndex(t => t.id === transactionId);
@@ -1057,6 +1293,7 @@ module.exports = {
   round2,
   parseMoney,
   createDefaultLedger,
+  normalizeLedger,
   setBcvRate,
   setAccountInitialBalance,
   reconcileAccount,
@@ -1067,10 +1304,14 @@ module.exports = {
   addExistingCasheaDebt,
   payCasheaInstallment,
   addPlannedExpense,
+  addFixedExpense,
+  payFixedExpense,
+  removeFixedExpense,
   recordChpaInvestment,
   recordLoan,
   recordLoanRepayment,
   addSavingsGoal,
   contributeToGoal,
-  getFinancialSummary
+  getFinancialSummary,
+  getFinancialProjection
 };

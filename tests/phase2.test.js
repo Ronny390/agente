@@ -41,7 +41,7 @@ async function run() {
   const encoded = encodeDocument({ state: sampleLedger, updatedAt: '2026-11-27T00:00:00Z' });
   const decoded = decodeDocument(encoded);
   assert.strictEqual(decoded.state.bcvRate, 926.36);
-  assert.strictEqual(decoded.state.accounts.length, 4);
+  assert.strictEqual(decoded.state.accounts.length, 5);
   assert.strictEqual(decoded.state.chpa.netProfitUsd, 0);
   console.log('✅ Codificación/decodificación de Firestore conserva el ledger intacto');
 
@@ -190,7 +190,7 @@ async function run() {
     mockDeps
   );
   assert.strictEqual(photoRes.draft.accountId, null);
-  assert.strictEqual(sentMessages[1].opts.replyMarkup.inline_keyboard.length, 3);
+  assert.strictEqual(sentMessages[1].opts.replyMarkup.inline_keyboard.length, 4);
 
   await processTelegramUpdate(
     {
@@ -266,6 +266,53 @@ async function run() {
   );
   delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
   assert.strictEqual(sentMessages[sentMessages.length - 1].opts.replyMarkup.inline_keyboard[0][0].url, 'https://agente-ronny-9c36.vercel.app');
+
+  // /proyeccion y modo asesor con cifras deterministas
+  const projRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: '/proyeccion' } },
+    botConfig,
+    mockDeps
+  );
+  assert.ok(projRes.reply.includes('Proyección'));
+
+  let advisorCalledWith = null;
+  const advRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: 'cuanto debo ahorrar este mes para mi meta?' } },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({ action: 'advise', question: 'cuanto debo ahorrar este mes para mi meta?' }),
+      askFinancialAdvisor: async (payload) => {
+        advisorCalledWith = payload;
+        return 'Según tus números reales, debes apartar $166.67 este mes.';
+      }
+    }
+  );
+  assert.ok(advisorCalledWith && advisorCalledWith.projection);
+  assert.ok(advRes.reply.includes('166.67'));
+
+  // Gasto fijo por frase libre -> confirmación con botones -> guarda en fixedExpenses
+  const fixMsgRes = await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: 'gasto fijo 100$ comida mama' } },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'add_fixed_expense',
+        description: 'Comida mamá',
+        amountUsd: 100,
+        category: 'Casa',
+        dueDay: 1
+      })
+    }
+  );
+  assert.strictEqual(fixMsgRes.draft.action, 'add_fixed_expense');
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_fix', data: `draft:confirm:${fixMsgRes.draft.id}`, message: { chat: { id: 8726643406 }, message_id: 20 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(storage.getState().fixedExpenses.length, 1);
 
   console.log('✅ Flujo completo de Gemini + fotos + botones de confirmación + protección de saldo pasó');
 

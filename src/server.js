@@ -74,9 +74,11 @@ function serveStatic(res, reqPath) {
 }
 
 function buildStateResponse(state) {
+  const normalized = engine.normalizeLedger(state);
   return {
-    state,
-    summary: engine.getFinancialSummary(state)
+    state: normalized,
+    summary: engine.getFinancialSummary(normalized),
+    projection: engine.getFinancialProjection(normalized)
   };
 }
 
@@ -116,6 +118,9 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/cashea/existing': (state, body) => engine.addExistingCasheaDebt(state, body),
     '/api/cashea/pay': (state, body) => engine.payCasheaInstallment(state, body),
     '/api/planned': (state, body) => engine.addPlannedExpense(state, body),
+    '/api/fixed': (state, body) => engine.addFixedExpense(state, body),
+    '/api/fixed/pay': (state, body) => engine.payFixedExpense(state, body),
+    '/api/fixed/delete': (state, body) => engine.removeFixedExpense(state, body.fixedExpenseId),
     '/api/chpa/invest': (state, body) => engine.recordChpaInvestment(state, body),
     '/api/loans': (state, body) => engine.recordLoan(state, body),
     '/api/loans/repay': (state, body) => engine.recordLoanRepayment(state, body),

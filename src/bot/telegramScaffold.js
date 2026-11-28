@@ -90,9 +90,11 @@ function sendTelegramMessage(botToken, chatId, text, options = {}) {
   }
   const body = {
     chat_id: chatId,
-    text,
-    parse_mode: options.parseMode || 'Markdown'
+    text
   };
+  if (options.parseMode !== null) {
+    body.parse_mode = options.parseMode || 'Markdown';
+  }
   if (options.replyMarkup) {
     body.reply_markup = options.replyMarkup;
   }
