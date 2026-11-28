@@ -67,8 +67,8 @@ function serveStatic(res, reqPath) {
   const ext = path.extname(fullPath);
   const mime = ext === '.html' ? 'text/html; charset=utf-8'
     : ext === '.css' ? 'text/css; charset=utf-8'
-    : ext === '.js' ? 'application/javascript; charset=utf-8'
-    : 'application/octet-stream';
+      : ext === '.js' ? 'application/javascript; charset=utf-8'
+        : 'application/octet-stream';
   res.writeHead(200, { 'Content-Type': mime });
   fs.createReadStream(fullPath).pipe(res);
 }
@@ -128,11 +128,11 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     const pathname = reqUrl.pathname;
 
     try {
-      if (pathname === '/api/webhook') {
+      if (pathname === '/api/webhook' || pathname === '/api/webhook.js') {
         return await webhookHandler(req, res);
       }
 
-      if (pathname === '/api/cron') {
+      if (pathname === '/api/cron' || pathname === '/api/cron.js') {
         return await cronHandler(req, res);
       }
 
