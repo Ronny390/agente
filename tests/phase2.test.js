@@ -258,6 +258,15 @@ async function run() {
   const lastSent = sentMessages[sentMessages.length - 1];
   assert.strictEqual(lastSent.opts.replyMarkup.inline_keyboard[0][0].url, 'https://mi-finanzas.vercel.app');
 
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'agente-ronny-9c36.vercel.app';
+  await processTelegramUpdate(
+    { message: { chat: { id: 8726643406 }, text: '/dashboard' } },
+    botConfig,
+    mockDeps
+  );
+  delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  assert.strictEqual(sentMessages[sentMessages.length - 1].opts.replyMarkup.inline_keyboard[0][0].url, 'https://agente-ronny-9c36.vercel.app');
+
   console.log('✅ Flujo completo de Gemini + fotos + botones de confirmación + protección de saldo pasó');
 
   // 4. Verificación de secreto en api/webhook.js

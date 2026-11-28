@@ -246,7 +246,11 @@ function executeDraftAction(state, draft) {
 }
 
 async function sendDashboardLink(botToken, chatId, config, sendMessage) {
-  const rawUrl = (config.dashboardUrl || process.env.DASHBOARD_URL || '').trim();
+  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '').trim();
+  const vercelUrl = vercelHost
+    ? (vercelHost.startsWith('https://') ? vercelHost : `https://${vercelHost}`)
+    : '';
+  const rawUrl = (config.dashboardUrl || process.env.DASHBOARD_URL || vercelUrl).trim();
   const dashboardUrl = rawUrl || `http://127.0.0.1:${process.env.PORT || 3000}`;
   const pinActive = Boolean(config.hasDashboardPin ?? (process.env.DASHBOARD_PIN || '').trim());
   const isHttps = dashboardUrl.startsWith('https://');
