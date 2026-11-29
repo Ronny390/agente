@@ -1,5 +1,6 @@
 const engine = require('../core/financeEngine');
 const repo = require('../storage/ledgerRepository');
+const { appendSecurityLog } = require('../security/securityStore');
 const { fetchBcvRate } = require('../services/bcvService');
 const { interpretMessage, askFinancialAdvisor } = require('../services/geminiService');
 const { handleBotCommand } = require('./commandParser');
@@ -18,6 +19,8 @@ const ACCOUNT_LABELS = {
   mercantil_bs: '🔵 Mercantil',
   binance_usd: '🟡 Binance (USDT)'
 };
+
+const recentUpdateIds = new Set();
 
 function isAuthorizedChat(incomingChatId, allowedChatId) {
   if (!allowedChatId) return true;
@@ -377,6 +380,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   const messageId = callbackQuery.message && callbackQuery.message.message_id;
 
   if (!chatId || !isAuthorizedChat(chatId, allowedChatId)) {
+    if (chatId) await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Botón ignorado de chat_id=${chatId}`);
     return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
   }
 
@@ -421,6 +425,10 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   }
 
   if (action === 'set_account') {
+    if (!ACCOUNT_LABELS[extra]) {
+      await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta no válida');
+      return { ignored: false, invalidAccount: true };
+    }
     draft.accountId = extra;
     if (!draft.inputCurrency) {
       draft.inputCurrency = extra === 'efectivo_usd' ? 'USD' : 'Bs';
@@ -453,8 +461,12 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
     try {
       const result = executeDraftAction(state, draft);
+      const claimed = await deps.storage.deleteDraftAsync(draftId, localLedgerPath);
+      if (claimed === false) {
+        await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Ya había sido procesado.');
+        return { ignored: false, duplicate: true };
+      }
       await deps.storage.saveLedgerAsync(result.next, localLedgerPath);
-      await deps.storage.deleteDraftAsync(draftId, localLedgerPath);
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Registrado');
       await deps.editMessage(botToken, chatId, messageId, result.message);
       return { ignored: false, confirmed: true, reply: result.message };
@@ -481,6 +493,7 @@ async function handleIncomingMessage(msg, config, deps) {
   if (!chatId) return { ignored: true, reason: 'NO_CHAT' };
 
   if (!isAuthorizedChat(chatId, allowedChatId)) {
+    await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Mensaje ignorado de chat_id=${chatId}`);
     return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
   }
 
@@ -611,8 +624,20 @@ async function processTelegramUpdate(update, config = {}, customDeps = {}) {
     sendMessage: customDeps.sendMessage || sendTelegramMessage,
     editMessage: customDeps.editMessage || editTelegramMessage,
     answerCallbackQuery: customDeps.answerCallbackQuery || answerCallbackQuery,
-    downloadFile: customDeps.downloadFile || downloadTelegramFile
+    downloadFile: customDeps.downloadFile || downloadTelegramFile,
+    securityLog: customDeps.securityLog || appendSecurityLog
   };
+
+  if (update && update.update_id !== undefined && update.update_id !== null) {
+    if (recentUpdateIds.has(update.update_id)) {
+      return { ignored: true, reason: 'DUPLICATE_UPDATE' };
+    }
+    recentUpdateIds.add(update.update_id);
+    if (recentUpdateIds.size > 500) {
+      const first = recentUpdateIds.values().next().value;
+      recentUpdateIds.delete(first);
+    }
+  }
 
   if (update && update.callback_query) {
     return handleCallbackQuery(update.callback_query, config, deps);

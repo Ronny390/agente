@@ -3,6 +3,7 @@ const { loadEnvFile } = require('../src/config/env');
 const repo = require('../src/storage/ledgerRepository');
 const { fetchBcvRate } = require('../src/services/bcvService');
 const { buildDailyCheckInMessage, sendTelegramMessage } = require('../src/bot/telegramScaffold');
+const { appendSecurityLog } = require('../src/security/securityStore');
 
 function todayCaracasISO() {
   return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
@@ -21,6 +22,9 @@ async function cronHandler(req, res, customDeps = {}) {
   if (cronSecret) {
     const authHeader = (req.headers && req.headers.authorization) || '';
     if (authHeader !== `Bearer ${cronSecret}`) {
+      if (!customDeps.skipSecurityLog) {
+        await appendSecurityLog('CRON_UNAUTHORIZED', 'Petición a /api/cron sin CRON_SECRET válido.');
+      }
       res.statusCode = 401;
       res.end('Unauthorized');
       return;

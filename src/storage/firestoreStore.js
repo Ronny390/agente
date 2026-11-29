@@ -237,13 +237,18 @@ async function setDocument(creds, collection, docId, data) {
   return decodeDocument(res.data);
 }
 
-async function deleteDocument(creds, collection, docId) {
+async function deleteDocument(creds, collection, docId, { requireExisting = true } = {}) {
   const token = await getAccessToken(creds);
-  const res = await httpsJsonRequest(buildDocUrl(creds, collection, docId), {
+  const baseUrl = buildDocUrl(creds, collection, docId);
+  const url = requireExisting ? `${baseUrl}?currentDocument.exists=true` : baseUrl;
+  const res = await httpsJsonRequest(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` }
   });
-  if (res.statusCode !== 200 && res.statusCode !== 404) {
+  if (res.statusCode === 404 || res.statusCode === 412 || res.statusCode === 400) {
+    return false;
+  }
+  if (res.statusCode !== 200) {
     throw new Error(`Error eliminando en Firestore (${collection}/${docId}): HTTP ${res.statusCode}`);
   }
   return true;

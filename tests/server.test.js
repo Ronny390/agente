@@ -116,15 +116,36 @@ async function run() {
     assert.strictEqual(payFixedRes.status, 200);
     assert.strictEqual(JSON.parse(payFixedRes.raw).summary.fixedPendingThisMonthUsd, 0);
 
-    const pinHandler = createRequestHandler(tmpFile, { dashboardPin: '25390jose' });
-    const blocked = await invoke(pinHandler, 'GET', '/api/state');
+    const pinHandler = createRequestHandler(tmpFile, { dashboardPin: 'pin-demo-1234', securityDir: tmpDir });
+    const blocked = await invoke(pinHandler, 'GET', '/api/state', null, { 'x-forwarded-for': '10.0.0.1' });
     assert.strictEqual(blocked.status, 401);
-    const wrongPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: '0000' });
+    const wrongPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: '0000' }, { 'x-forwarded-for': '10.0.0.1' });
     assert.strictEqual(wrongPin.status, 401);
-    const okPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: '25390jose' });
+    const okPin = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: 'pin-demo-1234' }, { 'x-forwarded-for': '10.0.0.1' });
     assert.strictEqual(okPin.status, 200);
-    const allowed = await invoke(pinHandler, 'GET', '/api/state', null, { 'x-dashboard-pin': '25390jose' });
+    const allowed = await invoke(pinHandler, 'GET', '/api/state', null, { 'x-dashboard-pin': 'pin-demo-1234', 'x-forwarded-for': '10.0.0.1' });
     assert.strictEqual(allowed.status, 200);
+
+    // Fuerza bruta: 5 intentos fallidos desde otra IP activan bloqueo 429
+    for (let i = 0; i < 4; i++) {
+      const r = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: 'malo' }, { 'x-forwarded-for': '10.0.0.2' });
+      assert.strictEqual(r.status, 401);
+    }
+    const fifth = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: 'malo' }, { 'x-forwarded-for': '10.0.0.2' });
+    assert.strictEqual(fifth.status, 429);
+    const evenValidBlocked = await invoke(pinHandler, 'POST', '/api/auth/check', { pin: 'pin-demo-1234' }, { 'x-forwarded-for': '10.0.0.2' });
+    assert.strictEqual(evenValidBlocked.status, 429);
+
+    // Backup JSON y logs de seguridad persistentes
+    const backupRes = await invoke(pinHandler, 'GET', '/api/backup', null, { 'x-dashboard-pin': 'pin-demo-1234', 'x-forwarded-for': '10.0.0.1' });
+    assert.strictEqual(backupRes.status, 200);
+    assert.ok(JSON.parse(backupRes.raw).state);
+
+    const logsRes = await invoke(pinHandler, 'GET', '/api/security/logs', null, { 'x-dashboard-pin': 'pin-demo-1234', 'x-forwarded-for': '10.0.0.1' });
+    assert.strictEqual(logsRes.status, 200);
+    const events = JSON.parse(logsRes.raw).events;
+    assert.ok(events.some(e => e.type === 'PIN_LOCKED'));
+    assert.ok(events.some(e => e.type === 'BACKUP_EXPORTED'));
 
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');

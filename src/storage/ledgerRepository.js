@@ -94,12 +94,13 @@ async function deleteDraftAsync(draftId, localLedgerPath = DEFAULT_DATA_PATH) {
   if (!creds) {
     const draftsPath = getLocalDraftsPath(localLedgerPath);
     const map = readLocalDrafts(draftsPath);
+    if (!map[draftId]) return false;
     delete map[draftId];
     writeLocalDrafts(draftsPath, map);
     return true;
   }
 
-  return firestore.deleteDocument(creds, DRAFTS_COLLECTION, draftId);
+  return firestore.deleteDocument(creds, DRAFTS_COLLECTION, draftId, { requireExisting: true });
 }
 
 module.exports = {

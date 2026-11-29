@@ -243,6 +243,7 @@
         <input id="bcvInput" type="text" inputmode="decimal" placeholder="Ej. 926,36" style="width: 105px;" />
         <button onclick="saveBcvManual()">Guardar</button>
         <button class="secondary" onclick="syncBcvApi()">API BCV</button>
+        <button class="secondary" onclick="downloadBackup()" title="Descargar respaldo JSON">⬇️</button>
         <button id="lockBtn" class="secondary" style="display:none;" onclick="lockDashboard()" title="Bloquear con PIN">🔒</button>
       </div>
     </header>
@@ -303,6 +304,7 @@
           <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
           <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
           <button class="tab-btn" onclick="showTab('bot', this)">Bot Telegram</button>
+          <button class="tab-btn" onclick="showTab('security', this); loadSecurityLogs();">Seguridad</button>
         </div>
 
         <div id="tab-expense" class="tab-pane">
@@ -571,6 +573,17 @@
             <button onclick="sendBotCmd()">Enviar</button>
             <button class="secondary" onclick="loadCheckin()">Ver Check-in</button>
           </div>
+        </div>
+
+        <div id="tab-security" class="tab-pane" style="display:none;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+            <span class="subtitle">Últimos eventos de seguridad (auditoría persistente)</span>
+            <div style="display:flex; gap:6px;">
+              <button class="secondary small" onclick="loadSecurityLogs()">Actualizar</button>
+              <button class="small" onclick="downloadBackup()">Descargar Respaldo JSON</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="securityLogsTable"><div class="subtitle">Cargando registros...</div></div>
         </div>
       </div>
     </div>
@@ -1064,7 +1077,10 @@
       `;
     }
 
+    let actionInFlight = false;
     async function runAction(url, body, okMsg, clearIds = []) {
+      if (actionInFlight) return;
+      actionInFlight = true;
       try {
         const data = await api(url, 'POST', body);
         clearInputs(clearIds);
@@ -1073,6 +1089,56 @@
         if (okMsg) showToast(okMsg, 'success');
       } catch (err) {
         showToast(err.message, 'error');
+      } finally {
+        actionInFlight = false;
+      }
+    }
+
+    async function downloadBackup() {
+      try {
+        const headers = {};
+        const pin = getStoredPin();
+        if (pin) headers['x-dashboard-pin'] = pin;
+        const res = await fetch('/api/backup', { headers });
+        if (res.status === 401) {
+          localStorage.removeItem(PIN_STORAGE_KEY);
+          showPinOverlay('Ingresa tu PIN para descargar el respaldo.');
+          return;
+        }
+        if (!res.ok) throw new Error('No se pudo descargar el respaldo.');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `asistente-financiero-backup-${todayCaracasISO()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Respaldo JSON descargado.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function loadSecurityLogs() {
+      const container = document.getElementById('securityLogsTable');
+      try {
+        const data = await api('/api/security/logs');
+        const events = data.events || [];
+        container.innerHTML = events.length === 0
+          ? '<div class="subtitle">Sin incidentes ni eventos registrados todavía.</div>'
+          : `<table><tr><th>Fecha / Hora</th><th>Tipo</th><th>Detalle</th></tr>${
+              events.slice(0, 30).map(ev => `
+                <tr>
+                  <td>${escHtml(formatDateTimeVE(ev.at) || ev.at)}</td>
+                  <td><strong>${escHtml(ev.type)}</strong></td>
+                  <td>${escHtml(ev.detail)}</td>
+                </tr>
+              `).join('')
+            }</table>`;
+      } catch (err) {
+        container.innerHTML = `<div class="bad">${escHtml(err.message)}</div>`;
       }
     }
 

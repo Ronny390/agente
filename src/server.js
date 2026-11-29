@@ -9,6 +9,7 @@ const repo = require('./storage/ledgerRepository');
 const { fetchBcvRate } = require('./services/bcvService');
 const { handleBotCommand } = require('./bot/commandParser');
 const { buildDailyCheckInMessage } = require('./bot/telegramScaffold');
+const security = require('./security/securityStore');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
@@ -90,9 +91,21 @@ function isValidPin(expectedPin, providedPin) {
   return crypto.timingSafeEqual(h1, h2);
 }
 
+function getClientIp(req) {
+  const fwd = req.headers && req.headers['x-forwarded-for'];
+  if (fwd) return String(fwd).split(',')[0].trim();
+  const real = req.headers && req.headers['x-real-ip'];
+  if (real) return String(real).trim();
+  return (req.socket && req.socket.remoteAddress) || 'local';
+}
+
 function createRequestHandler(dataFilePath = null, options = {}) {
   const forceLocalFile = Boolean(dataFilePath);
   const targetPath = dataFilePath || DEFAULT_DATA_PATH;
+  const securityOpts = {
+    forceLocal: forceLocalFile,
+    securityDir: options.securityDir || (forceLocalFile ? path.dirname(targetPath) : undefined)
+  };
 
   const resolvePin = () => {
     if (options.dashboardPin !== undefined) return String(options.dashboardPin || '').trim();
@@ -152,23 +165,70 @@ function createRequestHandler(dataFilePath = null, options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/check') {
+        const clientIp = getClientIp(req);
+        const rate = await security.checkPinRateLimit(clientIp, securityOpts);
+        if (!rate.allowed) {
+          const mins = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+          return sendJson(res, 429, {
+            error: `Demasiados intentos fallidos. Espera ${mins} min para volver a intentar.`,
+            code: 'PIN_LOCKED'
+          });
+        }
         const body = await readJsonBody(req);
         const headerPin = req.headers && req.headers['x-dashboard-pin'];
         const candidate = body.pin !== undefined ? String(body.pin) : String(headerPin || '');
         if (!isValidPin(activePin, candidate)) {
-          return sendJson(res, 401, { error: 'PIN incorrecto.', code: 'INVALID_PIN' });
+          const failInfo = await security.recordPinFailure(clientIp, securityOpts);
+          if (failInfo.locked) {
+            return sendJson(res, 429, {
+              error: 'Demasiados intentos fallidos. Bloqueado por 15 minutos.',
+              code: 'PIN_LOCKED'
+            });
+          }
+          return sendJson(res, 401, {
+            error: `PIN incorrecto. Te quedan ${failInfo.remainingAttempts} intento(s).`,
+            code: 'INVALID_PIN'
+          });
         }
+        await security.resetPinFailures(clientIp, securityOpts);
         return sendJson(res, 200, { ok: true });
       }
 
       if (activePin) {
         const incomingPin = req.headers && req.headers['x-dashboard-pin'];
+        const clientIp = getClientIp(req);
         if (!isValidPin(activePin, incomingPin ? String(incomingPin) : '')) {
+          if (incomingPin) {
+            const rate = await security.checkPinRateLimit(clientIp, securityOpts);
+            if (!rate.allowed) {
+              return sendJson(res, 429, { error: 'Bloqueado temporalmente por intentos fallidos.', code: 'PIN_LOCKED' });
+            }
+            await security.recordPinFailure(clientIp, securityOpts);
+          }
           return sendJson(res, 401, {
             error: 'Se requiere PIN para acceder al panel.',
             code: 'PIN_REQUIRED'
           });
         }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/security/logs') {
+        const logs = await security.getSecurityLogs(securityOpts);
+        return sendJson(res, 200, { events: logs });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backup') {
+        const state = await readState();
+        const normalized = engine.normalizeLedger(state);
+        await security.appendSecurityLog('BACKUP_EXPORTED', 'Respaldo JSON descargado desde el Dashboard.', securityOpts);
+        const today = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+        const body = JSON.stringify({ exportedAt: new Date().toISOString(), state: normalized }, null, 2);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="asistente-financiero-backup-${today}.json"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(body);
       }
 
       if (req.method === 'GET' && pathname === '/api/state') {

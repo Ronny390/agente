@@ -29,6 +29,7 @@ function createInMemoryStorage(initialState) {
       return d ? JSON.parse(JSON.stringify(d)) : null;
     },
     deleteDraftAsync: async (id) => {
+      if (!drafts.has(id)) return false;
       drafts.delete(id);
       return true;
     }
@@ -36,6 +37,8 @@ function createInMemoryStorage(initialState) {
 }
 
 async function run() {
+  const TEST_CHAT_ID = 999000111;
+
   // 1. Firestore encode/decode roundtrip
   const sampleLedger = engine.createDefaultLedger({ bcvRate: 926.36 });
   const encoded = encodeDocument({ state: sampleLedger, updatedAt: '2026-11-27T00:00:00Z' });
@@ -83,9 +86,11 @@ async function run() {
   const sentMessages = [];
   const editedMessages = [];
   const answeredCallbacks = [];
+  const securityEvents = [];
 
   const mockDeps = {
     storage,
+    securityLog: async (type, detail) => { securityEvents.push({ type, detail }); },
     fetchBcvRate: async () => ({ ok: true, rate: 50, source: 'mock' }),
     interpretMessage: async ({ text, imageBuffer }) => {
       if (imageBuffer) {
@@ -134,11 +139,11 @@ async function run() {
 
   const botConfig = {
     botToken: 'test-token',
-    allowedChatId: '8726643406',
+    allowedChatId: String(TEST_CHAT_ID),
     geminiApiKey: 'test-gemini-key'
   };
 
-  // Bloqueo de chat no autorizado (mensaje y botón)
+  // Bloqueo de chat no autorizado (mensaje y botón) + registro en securityLog
   const unauthMsg = await processTelegramUpdate(
     { message: { chat: { id: 11111 }, text: 'cuanto tengo' } },
     botConfig,
@@ -152,10 +157,11 @@ async function run() {
     mockDeps
   );
   assert.strictEqual(unauthCb.ignored, true);
+  assert.strictEqual(securityEvents.filter(e => e.type === 'TELEGRAM_UNAUTHORIZED').length, 2);
 
   // Frase libre genera borrador sin descontar saldo todavía
   const freeRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: 'gasté 500 bs en pan y café en bdv' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'gasté 500 bs en pan y café en bdv' } },
     botConfig,
     mockDeps
   );
@@ -169,7 +175,7 @@ async function run() {
       callback_query: {
         id: 'cb1',
         data: `draft:cancel:${freeRes.draft.id}`,
-        message: { chat: { id: 8726643406 }, message_id: 10 }
+        message: { chat: { id: TEST_CHAT_ID }, message_id: 10 }
       }
     },
     botConfig,
@@ -178,11 +184,11 @@ async function run() {
   assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 5000);
   assert.ok(editedMessages[0].text.includes('cancelada'));
 
-  // Foto de Pago Móvil sin banco claro -> pide elegir cuenta -> elige BDV -> confirma -> descuenta 1000 Bs
+  // Foto de Pago Móvil sin banco claro -> pide elegir cuenta -> valida cuenta inválida -> elige BDV -> confirma -> doble clic no duplica
   const photoRes = await processTelegramUpdate(
     {
       message: {
-        chat: { id: 8726643406 },
+        chat: { id: TEST_CHAT_ID },
         photo: [{ file_id: 'small' }, { file_id: 'large' }]
       }
     },
@@ -192,34 +198,77 @@ async function run() {
   assert.strictEqual(photoRes.draft.accountId, null);
   assert.strictEqual(sentMessages[1].opts.replyMarkup.inline_keyboard.length, 4);
 
+  const invalidAccRes = await processTelegramUpdate(
+    {
+      callback_query: {
+        id: 'cb_bad_acc',
+        data: `draft:set_account:${photoRes.draft.id}:cuenta_falsa`,
+        message: { chat: { id: TEST_CHAT_ID }, message_id: 11 }
+      }
+    },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(invalidAccRes.invalidAccount, true);
+
   await processTelegramUpdate(
     {
       callback_query: {
         id: 'cb2',
         data: `draft:set_account:${photoRes.draft.id}:bdv_bs`,
-        message: { chat: { id: 8726643406 }, message_id: 11 }
+        message: { chat: { id: TEST_CHAT_ID }, message_id: 11 }
       }
     },
     botConfig,
     mockDeps
   );
 
-  await processTelegramUpdate(
-    {
-      callback_query: {
-        id: 'cb3',
-        data: `draft:confirm:${photoRes.draft.id}`,
-        message: { chat: { id: 8726643406 }, message_id: 11 }
-      }
-    },
+  // Confirmar dos veces concurrentes / seguidas no debe descontar dos veces
+  const [conf1, conf2] = await Promise.all([
+    processTelegramUpdate(
+      {
+        callback_query: {
+          id: 'cb3',
+          data: `draft:confirm:${photoRes.draft.id}`,
+          message: { chat: { id: TEST_CHAT_ID }, message_id: 11 }
+        }
+      },
+      botConfig,
+      mockDeps
+    ),
+    processTelegramUpdate(
+      {
+        callback_query: {
+          id: 'cb3_dup',
+          data: `draft:confirm:${photoRes.draft.id}`,
+          message: { chat: { id: TEST_CHAT_ID }, message_id: 11 }
+        }
+      },
+      botConfig,
+      mockDeps
+    )
+  ]);
+  assert.ok(conf1.confirmed || conf2.confirmed);
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 4000);
+
+  // Deduplicación de update_id
+  const firstUpd = await processTelegramUpdate(
+    { update_id: 77701, message: { chat: { id: TEST_CHAT_ID }, text: 'cuanto tengo' } },
     botConfig,
     mockDeps
   );
-  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, 4000);
+  const dupUpd = await processTelegramUpdate(
+    { update_id: 77701, message: { chat: { id: TEST_CHAT_ID }, text: 'cuanto tengo' } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(firstUpd.ignored, false);
+  assert.strictEqual(dupUpd.ignored, true);
+  assert.strictEqual(dupUpd.reason, 'DUPLICATE_UPDATE');
 
   // Confirmar gasto que excede saldo no rompe nada y reporta error
   const cauchoRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: 'compré caucho en 20$' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'compré caucho en 20$' } },
     botConfig,
     mockDeps
   );
@@ -228,7 +277,7 @@ async function run() {
       callback_query: {
         id: 'cb4',
         data: `draft:set_account:${cauchoRes.draft.id}:efectivo_usd`,
-        message: { chat: { id: 8726643406 }, message_id: 12 }
+        message: { chat: { id: TEST_CHAT_ID }, message_id: 12 }
       }
     },
     botConfig,
@@ -239,7 +288,7 @@ async function run() {
       callback_query: {
         id: 'cb5',
         data: `draft:confirm:${cauchoRes.draft.id}`,
-        message: { chat: { id: 8726643406 }, message_id: 12 }
+        message: { chat: { id: TEST_CHAT_ID }, message_id: 12 }
       }
     },
     botConfig,
@@ -250,7 +299,7 @@ async function run() {
 
   // Comando /dashboard devuelve link (y botón cuando es https)
   const dashRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: '/dashboard' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: '/dashboard' } },
     { ...botConfig, dashboardUrl: 'https://mi-finanzas.vercel.app', hasDashboardPin: true },
     mockDeps
   );
@@ -258,18 +307,18 @@ async function run() {
   const lastSent = sentMessages[sentMessages.length - 1];
   assert.strictEqual(lastSent.opts.replyMarkup.inline_keyboard[0][0].url, 'https://mi-finanzas.vercel.app');
 
-  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'agente-ronny-9c36.vercel.app';
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'mi-app-demo.vercel.app';
   await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: '/dashboard' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: '/dashboard' } },
     botConfig,
     mockDeps
   );
   delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
-  assert.strictEqual(sentMessages[sentMessages.length - 1].opts.replyMarkup.inline_keyboard[0][0].url, 'https://agente-ronny-9c36.vercel.app');
+  assert.strictEqual(sentMessages[sentMessages.length - 1].opts.replyMarkup.inline_keyboard[0][0].url, 'https://mi-app-demo.vercel.app');
 
   // /proyeccion y modo asesor con cifras deterministas
   const projRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: '/proyeccion' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: '/proyeccion' } },
     botConfig,
     mockDeps
   );
@@ -277,7 +326,7 @@ async function run() {
 
   let advisorCalledWith = null;
   const advRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: 'cuanto debo ahorrar este mes para mi meta?' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'cuanto debo ahorrar este mes para mi meta?' } },
     botConfig,
     {
       ...mockDeps,
@@ -293,7 +342,7 @@ async function run() {
 
   // Gasto fijo por frase libre -> confirmación con botones -> guarda en fixedExpenses
   const fixMsgRes = await processTelegramUpdate(
-    { message: { chat: { id: 8726643406 }, text: 'gasto fijo 100$ comida mama' } },
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'gasto fijo 100$ comida mama' } },
     botConfig,
     {
       ...mockDeps,
@@ -308,13 +357,13 @@ async function run() {
   );
   assert.strictEqual(fixMsgRes.draft.action, 'add_fixed_expense');
   await processTelegramUpdate(
-    { callback_query: { id: 'cb_fix', data: `draft:confirm:${fixMsgRes.draft.id}`, message: { chat: { id: 8726643406 }, message_id: 20 } } },
+    { callback_query: { id: 'cb_fix', data: `draft:confirm:${fixMsgRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 20 } } },
     botConfig,
     mockDeps
   );
   assert.strictEqual(storage.getState().fixedExpenses.length, 1);
 
-  console.log('✅ Flujo completo de Gemini + fotos + botones de confirmación + protección de saldo pasó');
+  console.log('✅ Flujo completo de Gemini + fotos + botones + idempotencia + protección de saldo pasó');
 
   // 4. Verificación de secreto en api/webhook.js
   process.env.TELEGRAM_WEBHOOK_SECRET = 'mi-secreto-test';
@@ -324,7 +373,7 @@ async function run() {
   reqUnauthorized.headers = { 'x-telegram-bot-api-secret-token': 'incorrecto' };
   const resUnauthorized = new PassThrough();
   resUnauthorized.statusCode = 200;
-  await webhookHandler(reqUnauthorized, resUnauthorized);
+  await webhookHandler(reqUnauthorized, resUnauthorized, { skipSecurityLog: true });
   assert.strictEqual(resUnauthorized.statusCode, 401);
   delete process.env.TELEGRAM_WEBHOOK_SECRET;
   delete process.env.TELEGRAM_BOT_TOKEN;
@@ -333,14 +382,14 @@ async function run() {
   // 5. Cron diario actualiza BCV y envía check-in (con protección CRON_SECRET)
   process.env.CRON_SECRET = 'cron-sec-test';
   process.env.TELEGRAM_BOT_TOKEN = 'tok';
-  process.env.TELEGRAM_CHAT_ID = '8726643406';
+  process.env.TELEGRAM_CHAT_ID = String(TEST_CHAT_ID);
 
   const cronBadReq = new PassThrough();
   cronBadReq.method = 'GET';
   cronBadReq.headers = { authorization: 'Bearer malo' };
   const cronBadRes = new PassThrough();
   cronBadRes.statusCode = 200;
-  await cronHandler(cronBadReq, cronBadRes, { storage });
+  await cronHandler(cronBadReq, cronBadRes, { storage, skipSecurityLog: true });
   assert.strictEqual(cronBadRes.statusCode, 401);
 
   const cronMessages = [];
@@ -368,7 +417,6 @@ async function run() {
   delete process.env.TELEGRAM_CHAT_ID;
   console.log('✅ Cron diario sincroniza BCV y envía check-in protegido con CRON_SECRET');
 
-  // Limpiar posible archivo temporal si se creó
   const tmpCheck = path.join(os.tmpdir(), 'unused-phase2-check');
   assert.ok(!fs.existsSync(tmpCheck));
 }

@@ -1,5 +1,6 @@
 const { loadEnvFile } = require('../src/config/env');
 const { processTelegramUpdate } = require('../src/bot/updateProcessor');
+const { appendSecurityLog } = require('../src/security/securityStore');
 
 function readBody(req) {
   if (req.body && typeof req.body === 'object') {
@@ -26,7 +27,7 @@ function readBody(req) {
   });
 }
 
-async function webhookHandler(req, res) {
+async function webhookHandler(req, res, customDeps = {}) {
   loadEnvFile();
 
   if (req.method === 'GET') {
@@ -46,6 +47,9 @@ async function webhookHandler(req, res) {
   if (expectedSecret) {
     const incomingSecret = req.headers['x-telegram-bot-api-secret-token'];
     if (incomingSecret !== expectedSecret) {
+      if (!customDeps.skipSecurityLog) {
+        await appendSecurityLog('WEBHOOK_UNAUTHORIZED', 'Petición a /api/webhook sin secreto válido.');
+      }
       res.statusCode = 401;
       res.end('Unauthorized');
       return;
