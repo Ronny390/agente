@@ -1,6 +1,8 @@
 # Asistente Financiero Personal ($ / Bs)
 
-Sistema bimoneda (`$` USD y `Bs` VES) diseñado para controlar tus cuentas reales (`Efectivo $`, `Banco de Venezuela`, `Banesco`, `Mercantil`), deudas de **Cashea**, préstamos personales, metas de ahorro, gastos pendientes y capital invertido en **Cachapa**.
+Sistema bimoneda (`$` USD y `Bs` VES) diseñado para controlar tus cuentas reales (`Efectivo $`, `Banco de Venezuela`, `Banesco`, `Mercantil`, `Binance USDT`), deudas de **Cashea**, préstamos personales, metas de ahorro, gastos fijos/pendientes y capital invertido en **Cachapa**.
+
+> 📖 **¿Quieres entender qué hace cada archivo y cómo se conecta Node.js, Vercel, Firestore, Gemini y Telegram?** Lee [GUIA_DEL_PROYECTO.md](./GUIA_DEL_PROYECTO.md).
 
 ## Arquitectura (Base segura + 0 dependencias obligatorias)
 - `src/core/financeEngine.js`: Motor determinista con candados estrictos (no permite gastar `$` desde cuentas sin saldo, convierte `$` ↔ `Bs` usando tasa BCV, concilia descuadres con el banco, permite anular movimientos erróneos y separa capital de `Cachapa` de la ganancia real).
