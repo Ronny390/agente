@@ -18,6 +18,7 @@ const VALID_ACTIONS = new Set([
   'ambiguous_movement',
   'add_goal',
   'add_fixed_expense',
+  'add_cashea',
   'set_bcv_rate',
   'set_balance',
   'advise',
@@ -174,6 +175,40 @@ function normalizeGeminiDraft(raw) {
       category: normalizeCategory(raw.category || 'Casa'),
       dueDay: Number.isFinite(dueDay) && dueDay >= 1 && dueDay <= 31 ? dueDay : 1
     };
+  }
+
+  if (action === 'add_cashea') {
+    const rawDebts = Array.isArray(raw.debts) && raw.debts.length > 0
+      ? raw.debts
+      : (raw.description ? [{ description: raw.description, installments: raw.installments }] : []);
+    const debts = [];
+    for (const d of rawDebts) {
+      if (!d || typeof d !== 'object') continue;
+      const desc = String(d.description || d.store || '').trim();
+      const rawInst = Array.isArray(d.installments) && d.installments.length > 0
+        ? d.installments
+        : (d.amountUsd !== undefined || d.amount !== undefined
+            ? [{ number: d.number, amountUsd: d.amountUsd ?? d.amount, dueDate: d.dueDate || d.date }]
+            : []);
+      const installments = [];
+      for (const q of rawInst) {
+        const amt = parseMoney(q && (q.amountUsd ?? q.amount));
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+        const num = parseInt(q.number, 10);
+        installments.push({
+          number: Number.isFinite(num) && num > 0 ? num : installments.length + 1,
+          amountUsd: amt,
+          dueDate: normalizeDateISO(q.dueDate || q.date) || todayCaracasISO()
+        });
+      }
+      if (desc && installments.length > 0) {
+        debts.push({ description: desc, installments });
+      }
+    }
+    if (debts.length === 0) {
+      return { action: 'unknown', reply: 'No pude leer las cuotas de Cashea. Dime tienda, monto en $ y fecha.' };
+    }
+    return { action: 'add_cashea', debts };
   }
 
   if (action === 'advise') {
@@ -347,7 +382,8 @@ function buildSystemPrompt() {
     'Fechas:',
     '- Si el mensaje menciona una fecha ("ayer", "el 20/11") o la imagen muestra una fecha en la factura/comprobante, conviértela a formato YYYY-MM-DD en el campo "date". Si no hay fecha explícita, usa null.',
     '',
-    'Si recibes una foto/capture de Pago Móvil, historial bancario o factura:',
+    'Si recibes una foto/capture de Pago Móvil, historial bancario, Cashea o factura:',
+    '- Si la foto es de la app **Cashea** ("Tus pagos", lista de tiendas con "Cuota X de Y", fechas tipo "2 de diciembre" y montos en $): NUNCA devuelvas query; devuelve action: "add_cashea" con TODAS las tiendas/cuotas visibles en "debts": [{"description":"Vip Phone","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}, ...]. Convierte fechas sin año ("2 de diciembre") usando el año actual o siguiente según la fecha de hoy.',
     '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / débito / factura de compra -> action: "expense".',
     '- Si dice Pago Móvil recibido / transferencia recibida / abono / Pago de nómina / crédito / monto en verde (+) -> action: "income".',
     '- Si la imagen o el mensaje tiene VARIOS movimientos o varios montos (ej. 3 líneas de "Pago de nómina" o varios montos listados): usa action: "batch" con "items": [ ... ] incluyendo TODOS los movimientos válidos.',
@@ -365,7 +401,8 @@ function buildSystemPrompt() {
     `6) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
     '7) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
     '8) Nuevo Gasto Fijo Mensual (internet, comida mamá, alquiler, suscripción fija): {"action":"add_fixed_expense","description":"Comida mamá","amountUsd":100,"category":"Casa","dueDay":1}',
-    '9) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
+    '9) Cuotas de Cashea (capture "Tus pagos" o texto con deudas Cashea): {"action":"add_cashea","debts":[{"description":"Vip Phone","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}]}',
+    '10) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
     '10) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
     '11) Consulta rápida de saldos/estado: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
     '12) Pregunta de asesoría / planificación / cuánto ahorrar este mes / financiamiento / meta: {"action":"advise","question":"texto de la pregunta del usuario"}',

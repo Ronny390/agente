@@ -33,6 +33,16 @@ function cloneState(state) {
   return JSON.parse(JSON.stringify(state));
 }
 
+function formatMoneyVE(value) {
+  const num = round2(value);
+  const fixed = num.toFixed(2);
+  const sign = fixed.startsWith('-') ? '-' : '';
+  const unsigned = sign ? fixed.slice(1) : fixed;
+  const [intPart, decPart] = unsigned.split('.');
+  const withDots = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${withDots},${decPart}`;
+}
+
 function createId(prefix) {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}_${Date.now()}_${rand}`;
@@ -604,7 +614,7 @@ function addExistingCasheaDebt(state, payload) {
   const next = cloneState(state);
   const normalizedInstallments = installments.map((inst, idx) => ({
     id: createId('cuota'),
-    number: idx + 1,
+    number: Number(inst.number) > 0 ? parseInt(inst.number, 10) : (idx + 1),
     amountUsd: assertPositiveAmount(inst.amountUsd, `cuota #${idx + 1}`),
     dueDate: inst.dueDate || todayISO(),
     status: 'pending',
@@ -1291,6 +1301,7 @@ module.exports = {
   CATEGORIES,
   DEFAULT_PAY_SCHEDULE,
   round2,
+  formatMoneyVE,
   parseMoney,
   createDefaultLedger,
   normalizeLedger,

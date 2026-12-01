@@ -208,6 +208,9 @@ test('Parsea correctamente formatos venezolanos (130.000,00) y decimales (3.50 /
   assert.strictEqual(engine.parseMoney('130.000'), 130000);
   assert.strictEqual(engine.parseMoney('3.50'), 3.5);
   assert.strictEqual(engine.parseMoney('3,50'), 3.5);
+  assert.strictEqual(engine.formatMoneyVE(33300), '33.300,00');
+  assert.strictEqual(engine.formatMoneyVE(6000), '6.000,00');
+  assert.strictEqual(engine.formatMoneyVE(1.5), '1,50');
 
   let state = engine.createDefaultLedger({ bcvRate: '46,50' });
   state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: '130.000,00' });

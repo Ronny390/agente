@@ -382,13 +382,44 @@ async function run() {
     }
   );
   assert.strictEqual(batchRes.draft.action, 'batch');
-  assert.ok(batchRes.reply.includes('61279.31'));
-  await processTelegramUpdate(
+  assert.ok(batchRes.reply.includes('61.279,31'));
+  const batchConf = await processTelegramUpdate(
     { callback_query: { id: 'cb_batch', data: `draft:confirm:${batchRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 21 } } },
     botConfig,
     mockDeps
   );
   assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, engine.round2(batchBefore + 61279.31));
+  assert.ok(batchConf.reply.includes('Deberías considerar'));
+
+  // Capture de Cashea ("Pagos de cashea") -> propone cuotas con botones -> confirma -> suma deuda Cashea
+  const casheaPhotoRes = await processTelegramUpdate(
+    {
+      message: {
+        chat: { id: TEST_CHAT_ID },
+        caption: 'Pagos de cashea',
+        photo: [{ file_id: 'c_small' }, { file_id: 'c_large' }]
+      }
+    },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'add_cashea',
+        debts: [
+          { description: 'Vip Phone', installments: [{ number: 3, amountUsd: 3.82, dueDate: '2026-12-02' }] },
+          { description: 'Damasco', installments: [{ number: 3, amountUsd: 50.64, dueDate: '2026-12-04' }] }
+        ]
+      })
+    }
+  );
+  assert.strictEqual(casheaPhotoRes.draft.action, 'add_cashea');
+  assert.ok(casheaPhotoRes.reply.includes('54,46'));
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_cashea', data: `draft:confirm:${casheaPhotoRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 23 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(engine.getFinancialSummary(storage.getState()).casheaPendingUsd, 54.46);
 
   // Monto + banco sin verbo -> botones Ingreso / Gasto -> elige Ingreso -> confirma
   const ambRes = await processTelegramUpdate(

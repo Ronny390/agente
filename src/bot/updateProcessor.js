@@ -43,13 +43,14 @@ function formatDateDisplay(isoDate) {
 }
 
 function formatDraftPreview(draft) {
+  const f = engine.formatMoneyVE;
   const accLabel = draft.accountId ? (ACCOUNT_LABELS[draft.accountId] || draft.accountId) : '⚠️ Por elegir';
   const cur = draft.inputCurrency || draft.currency || '';
 
   if (draft.action === 'set_bcv_rate') {
     return [
       '📝 *Confirmar actualización de tasa BCV*',
-      `• Nueva tasa: *${draft.rate} Bs/$*`,
+      `• Nueva tasa: *${f(draft.rate)} Bs/$*`,
       '',
       '¿Aplicar este cambio?'
     ].join('\n');
@@ -59,7 +60,7 @@ function formatDraftPreview(draft) {
     return [
       '🎯 *Confirmar nueva meta de ahorro*',
       `• Meta: *${escapeMd(draft.name)}*`,
-      `• Objetivo: *$${draft.targetUsd}*`,
+      `• Objetivo: *$${f(draft.targetUsd)}*`,
       `• Fecha límite: *${draft.deadline ? formatDateDisplay(draft.deadline) : 'Sin fecha definida'}*`,
       '',
       '¿Confirmas crear esta meta?'
@@ -70,7 +71,7 @@ function formatDraftPreview(draft) {
     return [
       '📅 *Confirmar gasto fijo mensual*',
       `• Concepto: *${escapeMd(draft.description)}*`,
-      `• Monto mensual: *$${draft.amountUsd}*`,
+      `• Monto mensual: *$${f(draft.amountUsd)}*`,
       `• Categoría: ${escapeMd(draft.category || 'Casa')}`,
       `• Día estimado del mes: *${draft.dueDay || 1}*`,
       '',
@@ -78,12 +79,30 @@ function formatDraftPreview(draft) {
     ].join('\n');
   }
 
+  if (draft.action === 'add_cashea') {
+    const debts = Array.isArray(draft.debts) ? draft.debts : [];
+    const lines = ['🧾 *Confirmar cuotas de Cashea*'];
+    let totalUsd = 0;
+    let count = 0;
+    for (const d of debts) {
+      for (const q of d.installments || []) {
+        count += 1;
+        totalUsd = engine.round2(totalUsd + Number(q.amountUsd || 0));
+        lines.push(`${count}. ${formatDateDisplay(q.dueDate)}: *${escapeMd(d.description)}* (Cuota #${q.number}) → *$${f(q.amountUsd)}*`);
+      }
+    }
+    lines.push(`• Total pendiente: *$${f(totalUsd)}*`);
+    lines.push('');
+    lines.push(`¿Confirmas registrar estas ${count} cuota(s) de Cashea?`);
+    return lines.join('\n');
+  }
+
   if (draft.action === 'ambiguous_movement') {
     const items = Array.isArray(draft.items) ? draft.items : [];
     const lines = ['🤔 *¿Es ingreso o gasto?*'];
     items.forEach((it, idx) => {
       const prefix = items.length > 1 ? `${idx + 1}. ` : '• ';
-      lines.push(`${prefix}*${it.amount} ${it.inputCurrency || ''}* — ${escapeMd(it.description)}`);
+      lines.push(`${prefix}*${f(it.amount)} ${it.inputCurrency || ''}* — ${escapeMd(it.description)}`);
     });
     lines.push(`• Cuenta: *${accLabel}*`);
     if (draft.date) lines.push(`• Fecha: *${formatDateDisplay(draft.date)}*`);
@@ -104,9 +123,9 @@ function formatDraftPreview(draft) {
     items.forEach((it, idx) => {
       const itemCur = it.inputCurrency || cur || '';
       totalsByCur[itemCur] = engine.round2((totalsByCur[itemCur] || 0) + Number(it.amount || 0));
-      lines.push(`${idx + 1}. *${it.amount} ${itemCur}* — ${escapeMd(it.description)}`);
+      lines.push(`${idx + 1}. *${f(it.amount)} ${itemCur}* — ${escapeMd(it.description)}`);
     });
-    const totalParts = Object.entries(totalsByCur).map(([c, val]) => `*${val} ${c}*`.trim());
+    const totalParts = Object.entries(totalsByCur).map(([c, val]) => `*${f(val)} ${c}*`.trim());
     if (totalParts.length > 0) {
       lines.push(`• Total: ${totalParts.join(' + ')}`);
     }
@@ -127,7 +146,7 @@ function formatDraftPreview(draft) {
 
   const lines = [
     titleByAction[draft.action] || '📝 *Confirmar movimiento*',
-    `• Monto: *${draft.amount} ${cur}*`,
+    `• Monto: *${f(draft.amount)} ${cur}*`,
     `• Cuenta: *${accLabel}*`
   ];
 
@@ -176,7 +195,7 @@ function buildAccountPickerRows(draftId) {
 }
 
 function draftRequiresAccount(action) {
-  return action !== 'set_bcv_rate' && action !== 'add_goal' && action !== 'add_fixed_expense';
+  return action !== 'set_bcv_rate' && action !== 'add_goal' && action !== 'add_fixed_expense' && action !== 'add_cashea';
 }
 
 function buildDraftKeyboard(draft, forceAccountPicker = false) {
@@ -225,10 +244,30 @@ function buildDraftKeyboard(draft, forceAccountPicker = false) {
   return { inline_keyboard: rows };
 }
 
+function buildIncomeAdviceSuffix(state) {
+  const f = engine.formatMoneyVE;
+  const proj = engine.getFinancialProjection(state);
+  const parts = [];
+  if (proj.fixedPendingThisMonthUsd > 0) {
+    const bsTxt = proj.bcvRate > 0 ? ` (~${f(engine.round2(proj.fixedPendingThisMonthUsd * proj.bcvRate))} Bs)` : '';
+    parts.push(`tienes *$${f(proj.fixedPendingThisMonthUsd)}*${bsTxt} en gastos fijos pendientes este mes`);
+  }
+  if (proj.casheaDueNext30DaysUsd > 0) {
+    parts.push(`*$${f(proj.casheaDueNext30DaysUsd)}* de Cashea en los próximos 30 días`);
+  }
+  if (proj.totalGoalsMonthlyUsd > 0) {
+    const perCobro = engine.round2(proj.totalGoalsMonthlyUsd / 3);
+    parts.push(`meta mensual *$${f(proj.totalGoalsMonthlyUsd)}* (~$${f(perCobro)} por cobro)`);
+  }
+  if (parts.length === 0) return '';
+  return `\n\n💡 *Deberías considerar:* ${parts.join(', ')}.`;
+}
+
 function executeDraftAction(state, draft) {
+  const f = engine.formatMoneyVE;
   if (draft.action === 'set_bcv_rate') {
     const next = engine.setBcvRate(state, draft.rate, 'telegram_gemini');
-    return { next, message: `✅ Tasa BCV actualizada a *${next.bcvRate} Bs/$*.` };
+    return { next, message: `✅ Tasa BCV actualizada a *${f(next.bcvRate)} Bs/$*.` };
   }
 
   if (draft.action === 'add_goal') {
@@ -240,7 +279,7 @@ function executeDraftAction(state, draft) {
     const dateTxt = draft.deadline ? ` (meta al ${formatDateDisplay(draft.deadline)})` : '';
     return {
       next,
-      message: `🎯 Meta creada: *${escapeMd(draft.name)}* por *$${draft.targetUsd}*${dateTxt}.`
+      message: `🎯 Meta creada: *${escapeMd(draft.name)}* por *$${f(draft.targetUsd)}*${dateTxt}.`
     };
   }
 
@@ -254,7 +293,25 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `📅 Gasto fijo agregado: *${escapeMd(draft.description)}* ($${draft.amountUsd}/mes).\nTotal fijos mensuales: *$${summary.fixedMonthlyTotalUsd}*.`
+      message: `📅 Gasto fijo agregado: *${escapeMd(draft.description)}* ($${f(draft.amountUsd)}/mes).\nTotal fijos mensuales: *$${f(summary.fixedMonthlyTotalUsd)}*.`
+    };
+  }
+
+  if (draft.action === 'add_cashea') {
+    let current = state;
+    let totalCount = 0;
+    const debts = Array.isArray(draft.debts) ? draft.debts : [];
+    for (const d of debts) {
+      totalCount += (d.installments || []).length;
+      current = engine.addExistingCasheaDebt(current, {
+        description: d.description,
+        installments: d.installments
+      });
+    }
+    const summary = engine.getFinancialSummary(current);
+    return {
+      next: current,
+      message: `🧾 ${totalCount} cuota(s) de Cashea registradas.\nDeuda Cashea total: *$${f(summary.casheaPendingUsd)}*\nDisponible libre real ahora: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -266,7 +323,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Saldo actualizado en *${ACCOUNT_LABELS[draft.accountId] || draft.accountId}*.\nDisponible libre real: *$${summary.realAvailableUsd}*.`
+      message: `✅ Saldo actualizado en *${ACCOUNT_LABELS[draft.accountId] || draft.accountId}*.\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -282,7 +339,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Gasto registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${draft.amount} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${summary.realAvailableUsd}*.`
+      message: `✅ Gasto registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -299,7 +356,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Ingreso registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${draft.amount} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${summary.realAvailableUsd}*.`
+      message: `✅ Ingreso registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.${buildIncomeAdviceSuffix(next)}`
     };
   }
 
@@ -315,7 +372,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `🌽 Inversión en Cachapa registrada (${formatDateDisplay(draft.date)}).\nCapital pendiente por recuperar: *$${summary.chpa.capitalInvestedPendingUsd}*.`
+      message: `🌽 Inversión en Cachapa registrada (${formatDateDisplay(draft.date)}).\nCapital pendiente por recuperar: *$${f(summary.chpa.capitalInvestedPendingUsd)}*.`
     };
   }
 
@@ -331,7 +388,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `🤝 Préstamo registrado (${formatDateDisplay(draft.date)}) a ${escapeMd(draft.personName)}.\nTotal por cobrar: *~$${summary.receivablesUsd}*.`
+      message: `🤝 Préstamo registrado (${formatDateDisplay(draft.date)}) a ${escapeMd(draft.personName)}.\nTotal por cobrar: *~$${f(summary.receivablesUsd)}*.`
     };
   }
 
@@ -344,9 +401,10 @@ function executeDraftAction(state, draft) {
       current = res.next;
     }
     const summary = engine.getFinancialSummary(current);
+    const hasIncome = items.some(it => it.action === 'income');
     return {
       next: current,
-      message: `✅ ${items.length} movimientos registrados (${formatDateDisplay(draft.date)}).\nDisponible libre real: *$${summary.realAvailableUsd}*.`
+      message: `✅ ${items.length} movimientos registrados (${formatDateDisplay(draft.date)}).\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.${hasIncome ? buildIncomeAdviceSuffix(current) : ''}`
     };
   }
 
@@ -639,20 +697,21 @@ async function handleIncomingMessage(msg, config, deps) {
   }
 
   if (!hasPhoto && (lowerCmd === '/proyeccion' || lowerCmd === '/proyección' || lowerCmd === '/plan')) {
+    const f = engine.formatMoneyVE;
     const proj = engine.getFinancialProjection(state);
     const lines = [
-      `📈 *Proyección ${proj.currentMonth}* (Tasa BCV: ${proj.bcvRate > 0 ? `${proj.bcvRate} Bs/$` : 'Sin definir'})`,
-      `• Ingresos este mes: *$${proj.incomeThisMonthUsd}* (mes anterior: $${proj.incomePrevMonthUsd})`,
-      `• Gastos este mes: *$${proj.expensesThisMonthUsd}*`,
-      `• Gastos fijos mensuales: *$${proj.fixedMonthlyTotalUsd}* (pendientes este mes: *$${proj.fixedPendingThisMonthUsd}*)`,
-      `• Cashea próximos 30 días: *$${proj.casheaDueNext30DaysUsd}*`
+      `📈 *Proyección ${proj.currentMonth}* (Tasa BCV: ${proj.bcvRate > 0 ? `${f(proj.bcvRate)} Bs/$` : 'Sin definir'})`,
+      `• Ingresos este mes: *$${f(proj.incomeThisMonthUsd)}* (mes anterior: $${f(proj.incomePrevMonthUsd)})`,
+      `• Gastos este mes: *$${f(proj.expensesThisMonthUsd)}*`,
+      `• Gastos fijos mensuales: *$${f(proj.fixedMonthlyTotalUsd)}* (pendientes este mes: *$${f(proj.fixedPendingThisMonthUsd)}*)`,
+      `• Cashea próximos 30 días: *$${f(proj.casheaDueNext30DaysUsd)}*`
     ];
     if (proj.goalsProjection.length > 0) {
       lines.push('');
       lines.push('🎯 *Metas activas:*');
       for (const g of proj.goalsProjection) {
-        const bsTxt = g.requiredMonthlyBs > 0 ? ` (~${g.requiredMonthlyBs} Bs)` : '';
-        lines.push(`• ${escapeMd(g.name)}: faltan *$${g.remainingUsd}* → guardar *$${g.requiredMonthlyUsd}/mes*${bsTxt} (~$${g.recommendedPerPayWindowUsd} por cobro)`);
+        const bsTxt = g.requiredMonthlyBs > 0 ? ` (~${f(g.requiredMonthlyBs)} Bs)` : '';
+        lines.push(`• ${escapeMd(g.name)}: faltan *$${f(g.remainingUsd)}* → guardar *$${f(g.requiredMonthlyUsd)}/mes*${bsTxt} (~$${f(g.recommendedPerPayWindowUsd)} por cobro)`);
       }
     }
     const sent = await deps.sendMessage(botToken, chatId, lines.join('\n'));
@@ -667,7 +726,7 @@ async function handleIncomingMessage(msg, config, deps) {
     } else {
       const next = engine.setBcvRate(state, bcv.rate, bcv.source);
       await deps.storage.saveLedgerAsync(next, localLedgerPath);
-      reply = `✅ Tasa BCV sincronizada: *${next.bcvRate} Bs/$* (${bcv.source}).`;
+      reply = `✅ Tasa BCV sincronizada: *${engine.formatMoneyVE(next.bcvRate)} Bs/$* (${bcv.source}).`;
     }
     const sent = await deps.sendMessage(botToken, chatId, reply);
     return { ignored: false, sent, reply };

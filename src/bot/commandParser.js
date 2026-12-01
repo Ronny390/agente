@@ -20,30 +20,31 @@ function resolveAccountAlias(token) {
 }
 
 function formatSummaryText(summary) {
+  const f = engine.formatMoneyVE;
   const lines = [
-    `📊 *Resumen Financiero* (Tasa BCV: ${summary.bcvRate > 0 ? `${summary.bcvRate} Bs/$` : 'Sin definir'})`,
+    `📊 *Resumen Financiero* (Tasa BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'})`,
     '',
     '*Cuentas:*'
   ];
 
   for (const acc of summary.accounts) {
-    const eq = acc.currency === 'Bs' && summary.bcvRate > 0 ? ` (~$${acc.equivalentUsd})` : '';
-    lines.push(`• ${acc.name}: ${acc.balance} ${acc.currency}${eq}`);
+    const eq = acc.currency === 'Bs' && summary.bcvRate > 0 ? ` (~$${f(acc.equivalentUsd)})` : '';
+    lines.push(`• ${acc.name}: ${f(acc.balance)} ${acc.currency}${eq}`);
   }
 
   lines.push('');
-  lines.push(`💵 Total líquido equivalente: $${summary.totalLiquidUsdEquivalent}`);
-  lines.push(`🧾 Deuda Cashea pendiente: $${summary.casheaPendingUsd}`);
-  lines.push(`🛠️ Gastos planificados pendientes: $${summary.plannedPendingUsd}`);
-  lines.push(`🏠 Reservado Casa: $${summary.houseReservedUsd}`);
-  lines.push(`✅ *Disponible libre real:* $${summary.realAvailableUsd}`);
+  lines.push(`💵 Total líquido equivalente: $${f(summary.totalLiquidUsdEquivalent)}`);
+  lines.push(`🧾 Deuda Cashea pendiente: $${f(summary.casheaPendingUsd)}`);
+  lines.push(`🛠️ Gastos planificados pendientes: $${f(summary.plannedPendingUsd)}`);
+  lines.push(`🏠 Reservado Casa: $${f(summary.houseReservedUsd)}`);
+  lines.push(`✅ *Disponible libre real:* $${f(summary.realAvailableUsd)}`);
   if (summary.fixedMonthlyTotalUsd > 0) {
-    lines.push(`📅 Gastos fijos pendientes este mes: $${summary.fixedPendingThisMonthUsd} (de $${summary.fixedMonthlyTotalUsd}/mes)`);
-    lines.push(`🧮 Libre tras fijos del mes: $${summary.afterFixedThisMonthUsd}`);
+    lines.push(`📅 Gastos fijos pendientes este mes: $${f(summary.fixedPendingThisMonthUsd)} (de $${f(summary.fixedMonthlyTotalUsd)}/mes)`);
+    lines.push(`🧮 Libre tras fijos del mes: $${f(summary.afterFixedThisMonthUsd)}`);
   }
   lines.push('');
-  lines.push(`🤝 Te deben (préstamos): ~$${summary.receivablesUsd}`);
-  lines.push(`🌽 Capital en Cachapa por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia: $${summary.chpa.netProfitUsd}`);
+  lines.push(`🤝 Te deben (préstamos): ~$${f(summary.receivablesUsd)}`);
+  lines.push(`🌽 Capital en Cachapa por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
 
   return lines.join('\n');
 }
@@ -97,7 +98,7 @@ function handleNaturalQuery(state, text) {
     };
   }
 
-  if (/\d/.test(lower) || /(pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
+  if (/\d/.test(lower) || /(agregar|registrar|nueva compra|pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
     return null;
   }
 
@@ -106,19 +107,19 @@ function handleNaturalQuery(state, text) {
       return { state, reply: '✅ No tienes cuotas de Cashea pendientes.' };
     }
     const list = summary.pendingInstallments
-      .slice(0, 5)
-      .map(q => `• ${q.dueDate}: ${q.debtDescription} (#${q.number}) → $${q.amountUsd}`)
+      .slice(0, 6)
+      .map(q => `• ${q.dueDate}: ${q.debtDescription} (#${q.number}) → $${engine.formatMoneyVE(q.amountUsd)}`)
       .join('\n');
     return {
       state,
-      reply: `🧾 Deuda Cashea pendiente: $${summary.casheaPendingUsd} (${summary.casheaPendingBs} Bs).\n${list}`
+      reply: `🧾 Deuda Cashea pendiente: $${engine.formatMoneyVE(summary.casheaPendingUsd)} (${engine.formatMoneyVE(summary.casheaPendingBs)} Bs).\n${list}`
     };
   }
 
   if (/(cachapa|chpa|jojoto|ganancia)/.test(lower)) {
     return {
       state,
-      reply: `🌽 Cachapa → Capital por recuperar: $${summary.chpa.capitalInvestedPendingUsd} | Ganancia neta: $${summary.chpa.netProfitUsd} | Stock: ${summary.chpa.stockUnits}`
+      reply: `🌽 Cachapa → Capital por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${engine.formatMoneyVE(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits}`
     };
   }
 
@@ -127,9 +128,9 @@ function handleNaturalQuery(state, text) {
       return { state, reply: '🤝 Nadie te debe dinero en este momento.' };
     }
     const list = summary.openLoans
-      .map(l => `• ${l.personName}: ${l.remainingAccount} ${l.currency}`)
+      .map(l => `• ${l.personName}: ${engine.formatMoneyVE(l.remainingAccount)} ${l.currency}`)
       .join('\n');
-    return { state, reply: `🤝 Cuentas por cobrar (~$${summary.receivablesUsd}):\n${list}` };
+    return { state, reply: `🤝 Cuentas por cobrar (~$${engine.formatMoneyVE(summary.receivablesUsd)}):\n${list}` };
   }
 
   if (/(saldo|cuanto tengo|disponible|resumen|libre)/.test(lower)) {
@@ -189,7 +190,7 @@ function handleBotCommand(state, rawText) {
   if (cmd === '/tasa') {
     const rate = engine.parseMoney(parts[1]);
     const next = engine.setBcvRate(state, rate, 'telegram_manual');
-    return { state: next, reply: `✅ Tasa BCV actualizada a ${next.bcvRate} Bs/$.` };
+    return { state: next, reply: `✅ Tasa BCV actualizada a ${engine.formatMoneyVE(next.bcvRate)} Bs/$.` };
   }
 
   if (cmd === '/gasto') {
@@ -209,7 +210,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `✅ Gasto registrado: ${desc}.\nDisponible libre real ahora: $${summary.realAvailableUsd}.`
+      reply: `✅ Gasto registrado: ${desc}.\nDisponible libre real ahora: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
     };
   }
 
@@ -232,7 +233,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `✅ Ingreso registrado (${desc}).\nDisponible libre real: $${summary.realAvailableUsd}.`
+      reply: `✅ Ingreso registrado (${desc}).\nDisponible libre real: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
     };
   }
 
@@ -252,7 +253,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `🌽 Capital invertido en Cachapa registrado.\nCapital pendiente por recuperar: $${summary.chpa.capitalInvestedPendingUsd}.`
+      reply: `🌽 Capital invertido en Cachapa registrado.\nCapital pendiente por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)}.`
     };
   }
 
@@ -272,7 +273,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `🤝 Préstamo registrado a ${personName}.\nTotal por cobrar: ~$${summary.receivablesUsd}.`
+      reply: `🤝 Préstamo registrado a ${personName}.\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
     };
   }
 
