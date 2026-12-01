@@ -730,11 +730,18 @@
       }
     }
 
+    let toastTimer = null;
     function showToast(msg, type) {
       const el = document.getElementById('toast');
+      if (toastTimer) clearTimeout(toastTimer);
+      el.style.display = '';
       el.className = 'toast ' + type;
       el.textContent = msg;
-      setTimeout(() => { el.style.display = 'none'; el.className = 'toast'; }, 4500);
+      toastTimer = setTimeout(() => {
+        el.style.display = 'none';
+        el.className = 'toast';
+        toastTimer = null;
+      }, 4500);
     }
 
     function getStoredPin() {
@@ -798,11 +805,25 @@
       const pin = getStoredPin();
       if (pin) headers['x-dashboard-pin'] = pin;
 
-      const res = await fetch(url, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : null
-      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let res;
+      try {
+        res = await fetch(url, {
+          method,
+          headers,
+          body: body ? JSON.stringify(body) : null,
+          signal: controller.signal
+        });
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          throw new Error('Tiempo de espera agotado. Intenta de nuevo.');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+
       const data = await res.json();
       if (res.status === 401) {
         localStorage.removeItem(PIN_STORAGE_KEY);
@@ -1081,6 +1102,15 @@
     async function runAction(url, body, okMsg, clearIds = []) {
       if (actionInFlight) return;
       actionInFlight = true;
+      const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+      const prevText = activeBtn ? activeBtn.textContent : null;
+      const prevDisabled = activeBtn ? activeBtn.disabled : false;
+      const prevOpacity = activeBtn ? activeBtn.style.opacity : '';
+      if (activeBtn) {
+        activeBtn.disabled = true;
+        activeBtn.textContent = 'Procesando...';
+        activeBtn.style.opacity = '0.7';
+      }
       try {
         const data = await api(url, 'POST', body);
         clearInputs(clearIds);
@@ -1090,6 +1120,11 @@
       } catch (err) {
         showToast(err.message, 'error');
       } finally {
+        if (activeBtn) {
+          activeBtn.disabled = prevDisabled;
+          activeBtn.textContent = prevText;
+          activeBtn.style.opacity = prevOpacity;
+        }
         actionInFlight = false;
       }
     }
