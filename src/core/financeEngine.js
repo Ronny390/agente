@@ -641,6 +641,53 @@ function addExistingCasheaDebt(state, payload) {
 /**
  * Paga una cuota pendiente de Cashea desde una cuenta real ($ o Bs convertido a BCV).
  */
+function normalizeCasheaStoreKey(name) {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function buildCasheaQuotaKey(description, number, amountUsd) {
+  return `${normalizeCasheaStoreKey(description)}|${Number(number) || 1}|${round2(amountUsd)}`;
+}
+
+/**
+ * Filtra cuotas de Cashea que ya existen en el ledger (por tienda, número de cuota y monto).
+ */
+function filterNewCasheaDebts(state, debts) {
+  const existingKeys = new Set();
+  for (const debt of state.casheaDebts || []) {
+    for (const q of debt.installments || []) {
+      existingKeys.add(buildCasheaQuotaKey(debt.description, q.number, q.amountUsd));
+    }
+  }
+
+  const addedDebts = [];
+  let skippedCount = 0;
+
+  for (const d of debts || []) {
+    if (!d || !d.description) continue;
+    const newInsts = [];
+    for (const q of d.installments || []) {
+      const key = buildCasheaQuotaKey(d.description, q.number, q.amountUsd);
+      if (existingKeys.has(key)) {
+        skippedCount += 1;
+      } else {
+        existingKeys.add(key);
+        newInsts.push(q);
+      }
+    }
+    if (newInsts.length > 0) {
+      addedDebts.push({ ...d, installments: newInsts });
+    }
+  }
+
+  return { addedDebts, skippedCount };
+}
+
 function payCasheaInstallment(state, { debtId, installmentId, accountId, date }) {
   const next = cloneState(state);
   const debt = next.casheaDebts.find(d => d.id === debtId);
@@ -1313,6 +1360,7 @@ module.exports = {
   recordExpense,
   recordCasheaPurchase,
   addExistingCasheaDebt,
+  filterNewCasheaDebts,
   payCasheaInstallment,
   addPlannedExpense,
   addFixedExpense,

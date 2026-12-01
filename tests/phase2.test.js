@@ -421,6 +421,36 @@ async function run() {
   );
   assert.strictEqual(engine.getFinancialSummary(storage.getState()).casheaPendingUsd, 54.46);
 
+  // Reenviar captura desplazada que repite Damasco (#3 $50.64) + trae cuota nueva -> omite duplicada y solo propone la nueva
+  const casheaScrollRes = await processTelegramUpdate(
+    {
+      message: {
+        chat: { id: TEST_CHAT_ID },
+        photo: [{ file_id: 'c2_small' }, { file_id: 'c2_large' }]
+      }
+    },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'add_cashea',
+        debts: [
+          { description: 'Damasco', installments: [{ number: 3, amountUsd: 50.64, dueDate: '2026-12-01' }] },
+          { description: 'ARMOR MARKET 2025 LP', installments: [{ number: 2, amountUsd: 75.11, dueDate: '2026-12-21' }] }
+        ]
+      })
+    }
+  );
+  assert.strictEqual(casheaScrollRes.draft.skippedCount, 1);
+  assert.strictEqual(casheaScrollRes.draft.debts.length, 1);
+  assert.ok(casheaScrollRes.reply.includes('Omitidas 1 cuota(s) ya registradas'));
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_cashea_2', data: `draft:confirm:${casheaScrollRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 24 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(engine.getFinancialSummary(storage.getState()).casheaPendingUsd, 129.57);
+
   // Monto + banco sin verbo -> botones Ingreso / Gasto -> elige Ingreso -> confirma
   const ambRes = await processTelegramUpdate(
     { message: { chat: { id: TEST_CHAT_ID }, text: '27.173,23 Banco de venezuela' } },

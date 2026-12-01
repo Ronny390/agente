@@ -92,6 +92,9 @@ function formatDraftPreview(draft) {
       }
     }
     lines.push(`• Total pendiente: *$${f(totalUsd)}*`);
+    if (draft.skippedCount > 0) {
+      lines.push(`ℹ️ Omitidas ${draft.skippedCount} cuota(s) ya registradas.`);
+    }
     lines.push('');
     lines.push(`¿Confirmas registrar estas ${count} cuota(s) de Cashea?`);
     return lines.join('\n');
@@ -300,8 +303,8 @@ function executeDraftAction(state, draft) {
   if (draft.action === 'add_cashea') {
     let current = state;
     let totalCount = 0;
-    const debts = Array.isArray(draft.debts) ? draft.debts : [];
-    for (const d of debts) {
+    const { addedDebts, skippedCount } = engine.filterNewCasheaDebts(current, draft.debts);
+    for (const d of addedDebts) {
       totalCount += (d.installments || []).length;
       current = engine.addExistingCasheaDebt(current, {
         description: d.description,
@@ -309,9 +312,10 @@ function executeDraftAction(state, draft) {
       });
     }
     const summary = engine.getFinancialSummary(current);
+    const skipNote = skippedCount > 0 ? `\nℹ️ ${skippedCount} cuota(s) duplicada(s) omitida(s).` : '';
     return {
       next: current,
-      message: `🧾 ${totalCount} cuota(s) de Cashea registradas.\nDeuda Cashea total: *$${f(summary.casheaPendingUsd)}*\nDisponible libre real ahora: *$${f(summary.realAvailableUsd)}*.`
+      message: `🧾 ${totalCount} cuota(s) nueva(s) de Cashea registradas.\nDeuda Cashea total: *$${f(summary.casheaPendingUsd)}*\nDisponible libre real ahora: *$${f(summary.realAvailableUsd)}*.${skipNote}`
     };
   }
 
@@ -493,10 +497,21 @@ async function handleGeminiIntent({
     return { ignored: false, sent, reply: draftIntent.reply };
   }
 
+  let effectiveIntent = draftIntent;
+  if (draftIntent.action === 'add_cashea') {
+    const { addedDebts, skippedCount } = engine.filterNewCasheaDebts(state, draftIntent.debts);
+    if (addedDebts.length === 0) {
+      const reply = `✅ Todas las cuotas de esa captura (${skippedCount}) ya estaban registradas en Cashea (sin duplicar nada).`;
+      const sent = await sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply, skippedAll: true };
+    }
+    effectiveIntent = { ...draftIntent, debts: addedDebts, skippedCount };
+  }
+
   const draft = {
     id: createDraftId(),
     chatId: String(chatId),
-    ...draftIntent,
+    ...effectiveIntent,
     createdAt: new Date().toISOString()
   };
 
