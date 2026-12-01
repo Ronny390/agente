@@ -14,6 +14,8 @@ const VALID_ACTIONS = new Set([
   'income',
   'chpa_investment',
   'loan',
+  'batch',
+  'ambiguous_movement',
   'add_goal',
   'add_fixed_expense',
   'set_bcv_rate',
@@ -181,6 +183,67 @@ function normalizeGeminiDraft(raw) {
     };
   }
 
+  if (action === 'batch') {
+    const rawItems = Array.isArray(raw.items) ? raw.items : [];
+    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account);
+    const fallbackDate = normalizeDateISO(raw.date);
+    const items = [];
+    for (const entry of rawItems) {
+      if (!entry || typeof entry !== 'object') continue;
+      const merged = {
+        ...entry,
+        accountId: entry.accountId || entry.account || fallbackAcc,
+        currency: entry.currency || entry.inputCurrency || raw.currency || raw.inputCurrency,
+        date: entry.date || fallbackDate
+      };
+      const normItem = normalizeGeminiDraft(merged);
+      if (['expense', 'income', 'chpa_investment', 'loan'].includes(normItem.action)) {
+        items.push(normItem);
+      }
+    }
+    if (items.length === 0) {
+      return { action: 'unknown', reply: 'No pude extraer montos válidos de esa lista o imagen.' };
+    }
+    if (items.length === 1) return items[0];
+    const sharedAcc = fallbackAcc || items.every(i => i.accountId === items[0].accountId) ? (fallbackAcc || items[0].accountId) : null;
+    return {
+      action: 'batch',
+      accountId: sharedAcc || null,
+      date: items[0].date || todayCaracasISO(),
+      items
+    };
+  }
+
+  if (action === 'ambiguous_movement') {
+    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account);
+    const fallbackDate = normalizeDateISO(raw.date) || todayCaracasISO();
+    const rawItems = Array.isArray(raw.items) && raw.items.length > 0
+      ? raw.items
+      : [{ amount: raw.amount, currency: raw.currency || raw.inputCurrency, description: raw.description, accountId: fallbackAcc, date: fallbackDate }];
+    const items = [];
+    for (const entry of rawItems) {
+      const amt = parseMoney(entry && entry.amount);
+      if (!Number.isFinite(amt) || amt <= 0) continue;
+      const acc = normalizeAccountId((entry && (entry.accountId || entry.account)) || fallbackAcc);
+      items.push({
+        amount: amt,
+        inputCurrency: normalizeCurrency((entry && (entry.currency || entry.inputCurrency)) || raw.currency, acc),
+        accountId: acc,
+        description: String((entry && entry.description) || raw.description || 'Movimiento').trim(),
+        date: normalizeDateISO((entry && entry.date) || fallbackDate) || fallbackDate
+      });
+    }
+    if (items.length === 0) {
+      return { action: 'unknown', reply: 'No detecté montos válidos mayores a 0.' };
+    }
+    return {
+      action: 'ambiguous_movement',
+      accountId: fallbackAcc || items[0].accountId || null,
+      date: items[0].date,
+      items
+    };
+  }
+
   const accountId = normalizeAccountId(raw.accountId || raw.account);
   const amount = parseMoney(raw.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -284,25 +347,29 @@ function buildSystemPrompt() {
     'Fechas:',
     '- Si el mensaje menciona una fecha ("ayer", "el 20/11") o la imagen muestra una fecha en la factura/comprobante, conviértela a formato YYYY-MM-DD en el campo "date". Si no hay fecha explícita, usa null.',
     '',
-    'Si recibes una foto/capture de Pago Móvil o factura:',
-    '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / factura de compra -> action: "expense".',
-    '- Si dice Pago Móvil recibido / transferencia recibida / abono -> action: "income".',
-    '- Lee el monto exacto, la moneda ("Bs" o "USD"), la fecha visible en el comprobante ("YYYY-MM-DD"), el banco emisor/receptor si aparece (0102=bdv_bs, 0134=banesco_bs, 0105=mercantil_bs) y el concepto o comercio en description.',
+    'Si recibes una foto/capture de Pago Móvil, historial bancario o factura:',
+    '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / débito / factura de compra -> action: "expense".',
+    '- Si dice Pago Móvil recibido / transferencia recibida / abono / Pago de nómina / crédito / monto en verde (+) -> action: "income".',
+    '- Si la imagen o el mensaje tiene VARIOS movimientos o varios montos (ej. 3 líneas de "Pago de nómina" o varios montos listados): usa action: "batch" con "items": [ ... ] incluyendo TODOS los movimientos válidos.',
+    '- Si el usuario escribe solo monto(s) y cuenta SIN decir si fue ingreso o gasto (ej. "27.173,23 Banco de venezuela"): usa action: "ambiguous_movement" con "items": [{"amount":27173.23,"currency":"Bs","accountId":"bdv_bs","description":"Movimiento"}] (el bot le preguntará con botones si fue Ingreso o Gasto).',
+    '- Lee el monto exacto, la moneda ("Bs" o "USD"), la fecha visible en el comprobante ("YYYY-MM-DD"), el banco emisor/receptor si aparece (0102=bdv_bs, 0134=banesco_bs, 0105=mercantil_bs; en apps del Banco de Venezuela usa bdv_bs) y el concepto o comercio en description.',
     '- Si en la imagen no está claro cuál de tus bancos propios se usó, pon accountId: null para que el usuario elija con botones.',
     '',
     'Devuelve ÚNICAMENTE un JSON válido con uno de estos formatos:',
     `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Almuerzo","date":"${today}"}`,
     `2) Ingreso: {"action":"income","amount":150,"currency":"USD","accountId":"bdv_bs","description":"Pago quincena","isChpaReturn":false,"payScheduleId":null,"date":"${today}"}`,
     '   (si menciona cobro del trabajo/sueldo/quincena y menciona tramo o fecha de cobro, usa payScheduleId: "tramo_15_17" (días 15-17), "tramo_21_24" (días 21-24), "tramo_30_05" (días 30-05) o null; si menciona venta de cachapas, pon isChpaReturn:true)',
-    `3) Inversión Cachapa: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Saco de jojoto","stockUnitsAdded":0,"date":"${today}"}`,
-    `4) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
-    '5) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
-    '6) Nuevo Gasto Fijo Mensual (internet, comida mamá, alquiler, suscripción fija): {"action":"add_fixed_expense","description":"Comida mamá","amountUsd":100,"category":"Casa","dueDay":1}',
-    '7) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
-    '8) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
-    '9) Consulta rápida de saldos/estado: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
-    '10) Pregunta de asesoría / planificación / cuánto ahorrar este mes / financiamiento / meta: {"action":"advise","question":"texto de la pregunta del usuario"}',
-    '11) No claro: {"action":"unknown","reply":"Mensaje corto pidiendo el dato que falta"}'
+    `3) Varios movimientos a la vez: {"action":"batch","accountId":"bdv_bs","date":"${today}","items":[{"action":"income","amount":34046.47,"currency":"Bs","description":"Pago de nómina"},{"action":"income","amount":59.61,"currency":"Bs","description":"Pago de nómina"}]}`,
+    `4) Monto(s) sin aclarar si entró o salió: {"action":"ambiguous_movement","accountId":"bdv_bs","date":"${today}","items":[{"amount":27173.23,"currency":"Bs","description":"Banco de Venezuela"}]}`,
+    `5) Inversión Cachapa: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Saco de jojoto","stockUnitsAdded":0,"date":"${today}"}`,
+    `6) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
+    '7) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
+    '8) Nuevo Gasto Fijo Mensual (internet, comida mamá, alquiler, suscripción fija): {"action":"add_fixed_expense","description":"Comida mamá","amountUsd":100,"category":"Casa","dueDay":1}',
+    '9) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
+    '10) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
+    '11) Consulta rápida de saldos/estado: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
+    '12) Pregunta de asesoría / planificación / cuánto ahorrar este mes / financiamiento / meta: {"action":"advise","question":"texto de la pregunta del usuario"}',
+    '13) No claro: {"action":"unknown","reply":"Mensaje corto pidiendo el dato que falta"}'
   ].join('\n');
 }
 

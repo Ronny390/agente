@@ -363,6 +363,59 @@ async function run() {
   );
   assert.strictEqual(storage.getState().fixedExpenses.length, 1);
 
+  // Batch de 3 depósitos de nómina en BDV -> suma determinista y confirma los 3 en 1 toque
+  const batchBefore = storage.getState().accounts.find(a => a.id === 'bdv_bs').balance;
+  const batchRes = await processTelegramUpdate(
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'Me pagaron 34.046,47 / 59,61 / 27.173,23 Banco de venezuela' } },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'batch',
+        accountId: 'bdv_bs',
+        items: [
+          { action: 'income', amount: '34.046,47', currency: 'Bs', description: 'Pago de nómina' },
+          { action: 'income', amount: '59,61', currency: 'Bs', description: 'Pago de nómina' },
+          { action: 'income', amount: '27.173,23', currency: 'Bs', description: 'Pago de nómina' }
+        ]
+      })
+    }
+  );
+  assert.strictEqual(batchRes.draft.action, 'batch');
+  assert.ok(batchRes.reply.includes('61279.31'));
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_batch', data: `draft:confirm:${batchRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 21 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, engine.round2(batchBefore + 61279.31));
+
+  // Monto + banco sin verbo -> botones Ingreso / Gasto -> elige Ingreso -> confirma
+  const ambRes = await processTelegramUpdate(
+    { message: { chat: { id: TEST_CHAT_ID }, text: '27.173,23 Banco de venezuela' } },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'ambiguous_movement',
+        accountId: 'bdv_bs',
+        items: [{ amount: '27.173,23', currency: 'Bs', description: 'Banco de Venezuela' }]
+      })
+    }
+  );
+  assert.strictEqual(ambRes.draft.action, 'ambiguous_movement');
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_amb_type', data: `draft:set_type:${ambRes.draft.id}:income`, message: { chat: { id: TEST_CHAT_ID }, message_id: 22 } } },
+    botConfig,
+    mockDeps
+  );
+  await processTelegramUpdate(
+    { callback_query: { id: 'cb_amb_ok', data: `draft:confirm:${ambRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 22 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, engine.round2(batchBefore + 61279.31 + 27173.23));
+
   console.log('✅ Flujo completo de Gemini + fotos + botones + idempotencia + protección de saldo pasó');
 
   // 4. Verificación de secreto en api/webhook.js

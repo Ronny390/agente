@@ -97,7 +97,7 @@ function handleNaturalQuery(state, text) {
     };
   }
 
-  if (/(ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
+  if (/\d/.test(lower) || /(pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
     return null;
   }
 
@@ -132,7 +132,7 @@ function handleNaturalQuery(state, text) {
     return { state, reply: `🤝 Cuentas por cobrar (~$${summary.receivablesUsd}):\n${list}` };
   }
 
-  if (/(saldo|cuanto tengo|disponible|banco|resumen|libre)/.test(lower)) {
+  if (/(saldo|cuanto tengo|disponible|resumen|libre)/.test(lower)) {
     return { state, reply: formatSummaryText(summary) };
   }
 

@@ -281,6 +281,12 @@ test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () =
   assert.ok(res.reply.includes('Asistente Financiero'));
   assert.ok(!res.reply.includes('Pedro'));
 
+  res = handleBotCommand(state, '27.173,23 Banco de venezuela');
+  assert.strictEqual(res.matched, false);
+
+  res = handleBotCommand(state, 'Me pagaron 34.046,47 Banco de venezuela');
+  assert.strictEqual(res.matched, false);
+
   res = handleBotCommand(state, '/ayuda');
   assert.ok(res.reply.includes('Comandos rápidos'));
   assert.ok(!res.reply.includes('Pedro'));

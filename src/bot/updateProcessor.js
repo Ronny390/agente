@@ -78,6 +78,45 @@ function formatDraftPreview(draft) {
     ].join('\n');
   }
 
+  if (draft.action === 'ambiguous_movement') {
+    const items = Array.isArray(draft.items) ? draft.items : [];
+    const lines = ['🤔 *¿Es ingreso o gasto?*'];
+    items.forEach((it, idx) => {
+      const prefix = items.length > 1 ? `${idx + 1}. ` : '• ';
+      lines.push(`${prefix}*${it.amount} ${it.inputCurrency || ''}* — ${escapeMd(it.description)}`);
+    });
+    lines.push(`• Cuenta: *${accLabel}*`);
+    if (draft.date) lines.push(`• Fecha: *${formatDateDisplay(draft.date)}*`);
+    lines.push('');
+    lines.push('👇 Elige si entró o salió dinero:');
+    return lines.join('\n');
+  }
+
+  if (draft.action === 'batch') {
+    const items = Array.isArray(draft.items) ? draft.items : [];
+    const allIncome = items.every(it => it.action === 'income');
+    const allExpense = items.every(it => it.action === 'expense');
+    const title = allIncome
+      ? `💰 *Confirmar ${items.length} ingresos*`
+      : (allExpense ? `💸 *Confirmar ${items.length} gastos*` : `📝 *Confirmar ${items.length} movimientos*`);
+    const lines = [title];
+    const totalsByCur = {};
+    items.forEach((it, idx) => {
+      const itemCur = it.inputCurrency || cur || '';
+      totalsByCur[itemCur] = engine.round2((totalsByCur[itemCur] || 0) + Number(it.amount || 0));
+      lines.push(`${idx + 1}. *${it.amount} ${itemCur}* — ${escapeMd(it.description)}`);
+    });
+    const totalParts = Object.entries(totalsByCur).map(([c, val]) => `*${val} ${c}*`.trim());
+    if (totalParts.length > 0) {
+      lines.push(`• Total: ${totalParts.join(' + ')}`);
+    }
+    lines.push(`• Cuenta: *${accLabel}*`);
+    if (draft.date) lines.push(`• Fecha: *${formatDateDisplay(draft.date)}*`);
+    lines.push('');
+    lines.push(draft.accountId ? `¿Confirmas registrar estos ${items.length} movimientos?` : '👇 Elige en qué cuenta registrarlos:');
+    return lines.join('\n');
+  }
+
   const titleByAction = {
     expense: '💸 *Confirmar gasto*',
     income: draft.isChpaReturn ? '🌽 *Confirmar retorno Cachapa*' : '💰 *Confirmar ingreso*',
@@ -141,13 +180,34 @@ function draftRequiresAccount(action) {
 }
 
 function buildDraftKeyboard(draft, forceAccountPicker = false) {
-  if (forceAccountPicker || (draftRequiresAccount(draft.action) && !draft.accountId)) {
+  if (forceAccountPicker) {
     const rows = buildAccountPickerRows(draft.id);
     const footer = [{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }];
-    if (forceAccountPicker && draft.accountId) {
+    if (draft.accountId || draft.action === 'ambiguous_movement') {
       footer.unshift({ text: '⬅️ Volver', callback_data: `draft:back:${draft.id}` });
     }
     rows.push(footer);
+    return { inline_keyboard: rows };
+  }
+
+  if (draft.action === 'ambiguous_movement') {
+    return {
+      inline_keyboard: [
+        [
+          { text: '💰 Es Ingreso', callback_data: `draft:set_type:${draft.id}:income` },
+          { text: '💸 Es Gasto', callback_data: `draft:set_type:${draft.id}:expense` }
+        ],
+        [
+          { text: '🔄 Cambiar cuenta', callback_data: `draft:pick_account:${draft.id}` },
+          { text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }
+        ]
+      ]
+    };
+  }
+
+  if (draftRequiresAccount(draft.action) && !draft.accountId) {
+    const rows = buildAccountPickerRows(draft.id);
+    rows.push([{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }]);
     return { inline_keyboard: rows };
   }
 
@@ -272,6 +332,21 @@ function executeDraftAction(state, draft) {
     return {
       next,
       message: `🤝 Préstamo registrado (${formatDateDisplay(draft.date)}) a ${escapeMd(draft.personName)}.\nTotal por cobrar: *~$${summary.receivablesUsd}*.`
+    };
+  }
+
+  if (draft.action === 'batch') {
+    let current = state;
+    const items = Array.isArray(draft.items) ? draft.items : [];
+    for (const item of items) {
+      const targetAcc = item.accountId || draft.accountId;
+      const res = executeDraftAction(current, { ...item, accountId: targetAcc });
+      current = res.next;
+    }
+    const summary = engine.getFinancialSummary(current);
+    return {
+      next: current,
+      message: `✅ ${items.length} movimientos registrados (${formatDateDisplay(draft.date)}).\nDisponible libre real: *$${summary.realAvailableUsd}*.`
     };
   }
 
@@ -424,6 +499,48 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
     return { ignored: false };
   }
 
+  if (action === 'set_type') {
+    if (extra !== 'income' && extra !== 'expense') {
+      await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Tipo no válido');
+      return { ignored: false };
+    }
+    const items = Array.isArray(draft.items) ? draft.items : [];
+    const converted = items.map(it => ({
+      action: extra,
+      accountId: it.accountId || draft.accountId || null,
+      amount: it.amount,
+      inputCurrency: it.inputCurrency || (extra === 'income' ? 'Bs' : undefined),
+      category: extra === 'expense' ? 'Personal / Salidas' : undefined,
+      description: it.description || (extra === 'income' ? 'Ingreso' : 'Gasto'),
+      date: it.date || draft.date
+    }));
+    let updatedDraft;
+    if (converted.length === 1) {
+      updatedDraft = {
+        id: draft.id,
+        chatId: draft.chatId,
+        createdAt: draft.createdAt,
+        ...converted[0]
+      };
+    } else {
+      updatedDraft = {
+        id: draft.id,
+        chatId: draft.chatId,
+        createdAt: draft.createdAt,
+        action: 'batch',
+        accountId: draft.accountId || converted[0].accountId || null,
+        date: draft.date,
+        items: converted
+      };
+    }
+    await deps.storage.saveDraftAsync(updatedDraft, localLedgerPath);
+    await deps.answerCallbackQuery(botToken, callbackQuery.id, extra === 'income' ? 'Marcado como ingreso' : 'Marcado como gasto');
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(updatedDraft), {
+      replyMarkup: buildDraftKeyboard(updatedDraft, false)
+    });
+    return { ignored: false, draft: updatedDraft };
+  }
+
   if (action === 'set_account') {
     if (!ACCOUNT_LABELS[extra]) {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta no válida');
@@ -432,6 +549,13 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
     draft.accountId = extra;
     if (!draft.inputCurrency) {
       draft.inputCurrency = extra === 'efectivo_usd' ? 'USD' : 'Bs';
+    }
+    if (Array.isArray(draft.items)) {
+      draft.items = draft.items.map(it => ({
+        ...it,
+        accountId: extra,
+        inputCurrency: it.inputCurrency || (extra === 'efectivo_usd' ? 'USD' : 'Bs')
+      }));
     }
     await deps.storage.saveDraftAsync(draft, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta actualizada');
