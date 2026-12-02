@@ -539,4 +539,72 @@ test('getDashboardCharts calcula gastos diarios, categorias y comparativa mensua
   assert.strictEqual(dic.expenseUsd, 100);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/17).`);
+test('Modo general starter: cuentas, categorias, planificacion opcional y Krece/Cashea markOnly', () => {
+  let state = engine.createDefaultLedger({ starterMode: true, bcvRate: 50 });
+  assert.strictEqual(state.accounts.length, 1);
+  assert.strictEqual(state.accounts[0].id, 'efectivo_usd');
+  assert.strictEqual(state.planningConfig.enabled, false);
+  assert.strictEqual(state.paySchedule.length, 0);
+
+  // Agregar, renombrar y bloquear borrado si hay saldo
+  state = engine.addAccount(state, { name: 'Zelle', currency: 'USD', initialBalance: 100 });
+  const zelle = state.accounts.find(a => a.name === 'Zelle');
+  assert.ok(zelle);
+  assert.strictEqual(zelle.balance, 100);
+
+  assert.throws(
+    () => engine.removeAccount(state, { accountId: zelle.id }),
+    (err) => err.code === 'NON_ZERO_BALANCE'
+  );
+
+  state = engine.renameAccount(state, { accountId: zelle.id, name: 'Zelle Personal' });
+  assert.strictEqual(state.accounts.find(a => a.id === zelle.id).name, 'Zelle Personal');
+
+  // Agregar y renombrar categoria
+  state = engine.addCategory(state, { name: 'Veterinario' });
+  state = engine.renameCategory(state, { oldName: 'Veterinario', newName: 'Mascotas' });
+  assert.ok(state.categories.includes('Mascotas'));
+
+  // Activar planificacion y agregar tramo propio
+  state = engine.setPlanningConfig(state, { enabled: true, reserveLabel: 'Alquiler' });
+  state = engine.addPayScheduleItem(state, { label: 'Quincena 1', expectedUsd: 200, reserveUsd: 60 });
+  const schId = state.paySchedule[0].id;
+
+  state = engine.recordIncome(state, {
+    accountId: zelle.id,
+    amount: 200,
+    inputCurrency: 'USD',
+    payScheduleId: schId,
+    description: 'Quincena'
+  });
+  assert.strictEqual(state.houseReservedUsd, 60);
+
+  // Compra en Krece y marcar cuota sin mover saldo
+  state = engine.recordCasheaPurchase(state, {
+    provider: 'Krece',
+    description: 'Telefono',
+    totalUsd: 120,
+    downPaymentUsd: 0,
+    accountId: zelle.id,
+    installmentsCount: 3,
+    firstDueDate: '2026-12-15'
+  });
+  const q1 = engine.getFinancialSummary(state).pendingInstallments[0];
+  assert.strictEqual(q1.provider, 'Krece');
+
+  const balBefore = state.accounts.find(a => a.id === zelle.id).balance;
+  state = engine.payCasheaInstallment(state, {
+    debtId: q1.debtId,
+    installmentId: q1.installmentId,
+    markOnly: true
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === zelle.id).balance, balBefore);
+  assert.strictEqual(engine.getFinancialSummary(state).pendingInstallments.length, 2);
+
+  // Desactivar modulo de creditos
+  state = engine.setModulesConfig(state, { creditsEnabled: false, creditLabel: 'Mis Créditos' });
+  assert.strictEqual(state.modulesConfig.creditsEnabled, false);
+  assert.strictEqual(state.modulesConfig.creditLabel, 'Mis Créditos');
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/18).`);

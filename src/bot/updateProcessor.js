@@ -805,7 +805,13 @@ async function handleIncomingMessage(msg, config, deps) {
       model: geminiModel,
       text,
       imageBuffer,
-      mimeType
+      mimeType,
+      userContext: {
+        accounts: state.accounts,
+        categories: state.categories,
+        paySchedule: state.paySchedule,
+        businessName: (state.businessConfig && state.businessConfig.name) || 'Emprendimiento'
+      }
     });
 
     return handleGeminiIntent({

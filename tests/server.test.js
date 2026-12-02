@@ -191,6 +191,27 @@ async function run() {
     const revertedPayload = JSON.parse(revertCasheaRes.raw);
     assert.strictEqual(revertedPayload.summary.pendingInstallments.some(q => q.installmentId === quota.installmentId), true);
 
+    // Rutas de personalizacion general (cuentas, categorias, planificacion, modulos)
+    const addAccRes = await invoke(handler, 'POST', '/api/accounts/add', { name: 'Zelle', currency: 'USD' });
+    assert.strictEqual(addAccRes.status, 200);
+    const zelleId = JSON.parse(addAccRes.raw).summary.accounts.find(a => a.name === 'Zelle').id;
+    const renAccRes = await invoke(handler, 'POST', '/api/accounts/rename', { accountId: zelleId, name: 'Zelle USA' });
+    assert.strictEqual(renAccRes.status, 200);
+    const delAccRes = await invoke(handler, 'POST', '/api/accounts/delete', { accountId: zelleId });
+    assert.strictEqual(delAccRes.status, 200);
+
+    const addCatRes = await invoke(handler, 'POST', '/api/categories/add', { name: 'Gimnasio' });
+    assert.strictEqual(addCatRes.status, 200);
+    assert.ok(JSON.parse(addCatRes.raw).summary.categories.includes('Gimnasio'));
+
+    const modRes = await invoke(handler, 'POST', '/api/modules/config', {
+      creditsEnabled: true,
+      creditLabel: 'Créditos y Tarjetas',
+      businessEnabled: false
+    });
+    assert.strictEqual(modRes.status, 200);
+    assert.strictEqual(JSON.parse(modRes.raw).summary.modulesConfig.creditLabel, 'Créditos y Tarjetas');
+
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {

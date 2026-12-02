@@ -4,93 +4,162 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Asistente Financiero ($ / Bs)</title>
+  <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=cabinet-grotesk@700,800&display=swap" />
   <style>
     :root {
-      --bg: #0b1220;
-      --surface: #111a2e;
-      --surface-2: #17233c;
-      --border: #253454;
-      --text: #e6edf7;
-      --muted: #93a4c2;
-      --accent: #38bdf8;
-      --green: #22c55e;
-      --red: #ef4444;
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-2: #18181c;
+      --surface-hover: #222228;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --accent: #10b981;
+      --accent-hover: #059669;
+      --accent-ink: #03150e;
+      --config-accent: #8b5cf6;
+      --config-bg: rgba(139, 92, 246, 0.14);
+      --config-border: rgba(139, 92, 246, 0.42);
+      --green: #10b981;
+      --red: #f43f5e;
       --amber: #f59e0b;
+      --font-sans: 'Satoshi', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-display: 'Cabinet Grotesk', 'Satoshi', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
+      font-family: var(--font-sans);
+      background: radial-gradient(circle at top right, rgba(16, 185, 129, 0.05), transparent 40%), var(--bg);
       color: var(--text);
-      line-height: 1.45;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
     .container {
-      max-width: 1120px;
+      max-width: 1140px;
       margin: 0 auto;
-      padding: 18px;
+      padding: 20px;
     }
     header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
-      padding-bottom: 16px;
+      gap: 14px;
+      padding-bottom: 18px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 18px;
+      margin-bottom: 20px;
     }
-    h1 { margin: 0; font-size: 1.35rem; }
-    .subtitle { color: var(--muted); font-size: 0.85rem; }
+    h1, h2, h3, h4, .kpi-val {
+      font-family: var(--font-display);
+      letter-spacing: -0.02em;
+    }
+    h1 { margin: 0; font-size: 1.45rem; font-weight: 800; }
+    h2 { font-weight: 700; }
+    h3 { font-size: 1.05rem; font-weight: 700; }
+    .subtitle { color: var(--muted); font-size: 0.84rem; }
+    .num, .kpi-val, td:nth-child(4) { font-variant-numeric: tabular-nums; }
     .bcv-box {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       background: var(--surface);
-      padding: 8px 12px;
-      border-radius: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
       border: 1px solid var(--border);
     }
     input, select, button {
       font: inherit;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: #0d0d10;
       color: var(--text);
-      padding: 8px 10px;
+      padding: 8px 11px;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
     }
     button {
       background: var(--accent);
-      color: #061320;
-      font-weight: 600;
-      border: none;
+      color: var(--accent-ink);
+      font-weight: 700;
+      border: 1px solid transparent;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
     }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.secondary {
       background: var(--surface-2);
       color: var(--text);
       border: 1px solid var(--border);
+      font-weight: 500;
     }
-    button.small { padding: 4px 8px; font-size: 0.8rem; }
+    button.secondary:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    button.small { padding: 5px 9px; font-size: 0.79rem; border-radius: 7px; }
+    button.icon-btn { padding: 8px 10px; min-width: 36px; }
+    .icon-svg { width: 15px; height: 15px; flex-shrink: 0; }
     .kpis {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
       gap: 12px;
       margin-bottom: 18px;
     }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
+      border-radius: 14px;
+      padding: 16px;
     }
-    .kpi-label { color: var(--muted); font-size: 0.8rem; margin-bottom: 4px; }
-    .kpi-val { font-size: 1.4rem; font-weight: 700; }
-    .kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .kpi-label {
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 500;
+      margin-bottom: 5px;
+    }
+    .kpi-val {
+      font-size: 1.48rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-sub { font-size: 0.79rem; color: var(--muted); margin-top: 5px; }
     .ok { color: var(--green); }
     .warn { color: var(--amber); }
     .bad { color: var(--red); }
+    .stack-flow {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .accounts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+    }
+    .account-card {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      background: #0d0d11;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-variant-numeric: tabular-nums;
+    }
     .grid-2 {
       display: grid;
       grid-template-columns: 1fr 1.2fr;
@@ -102,10 +171,12 @@
     }
     @media (max-width: 600px) {
       .container { padding: 12px; }
-      .kpis { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
-      .kpi-val { font-size: 1.15rem; }
+      .kpis { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 9px; }
+      .kpi-val { font-size: 1.2rem; }
       .form-grid { grid-template-columns: 1fr; }
       .bcv-box { width: 100%; }
+      .tabs { gap: 5px; }
+      .tab-btn { font-size: 0.8rem; padding: 6px 9px; }
     }
     .table-wrap {
       width: 100%;
@@ -122,19 +193,150 @@
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      margin-bottom: 12px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
     }
     .tab-btn {
       background: var(--surface-2);
       color: var(--muted);
       border: 1px solid var(--border);
-      padding: 6px 10px;
-      font-size: 0.85rem;
+      padding: 6px 11px;
+      font-size: 0.83rem;
+      font-weight: 500;
+      border-radius: 9px;
+    }
+    .tab-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+      border-color: var(--border-strong);
     }
     .tab-btn.active {
       background: var(--accent);
-      color: #061320;
+      color: var(--accent-ink);
       border-color: var(--accent);
+      font-weight: 700;
+    }
+    .tab-btn.tab-config-btn {
+      background: var(--config-bg);
+      color: #ddd6fe;
+      border-color: var(--config-border);
+      font-weight: 600;
+    }
+    .tab-btn.tab-config-btn:hover {
+      background: rgba(139, 92, 246, 0.24);
+      color: #ffffff;
+      border-color: var(--config-accent);
+    }
+    .tab-btn.tab-config-btn.active {
+      background: var(--config-accent);
+      color: #ffffff;
+      border-color: var(--config-accent);
+    }
+    .subtabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      background: #0b0b0e;
+      padding: 5px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    @media (max-width: 520px) {
+      .subtabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .subtab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 7px 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      border-radius: 8px;
+      width: 100%;
+    }
+    .subtab-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .subtab-btn.active {
+      background: var(--config-bg);
+      color: #ede9fe;
+      border-color: var(--config-border);
+    }
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 12px;
+      background: #0d0d11;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      cursor: pointer;
+      margin: 0;
+    }
+    .toggle-row:hover { border-color: var(--border-strong); }
+    .toggle-title {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      display: block;
+    }
+    .toggle-desc {
+      font-size: 0.76rem;
+      color: var(--muted);
+      display: block;
+      margin-top: 2px;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+      margin: 0;
+      padding: 0;
+    }
+    .switch-track {
+      position: absolute;
+      inset: 0;
+      background: #27272a;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .switch-track::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #e4e4e7;
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+    .switch input:checked + .switch-track {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .switch input:checked + .switch-track::after {
+      transform: translateX(20px);
+      background: #ffffff;
     }
     .form-grid {
       display: grid;
@@ -145,41 +347,76 @@
     label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
     .form-grid input, .form-grid select { width: 100%; }
     .toast {
-      padding: 10px 12px;
-      border-radius: 8px;
-      margin-bottom: 14px;
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      left: auto;
+      max-width: 390px;
+      z-index: 1200;
+      padding: 11px 15px;
+      border-radius: 11px;
       display: none;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
+      font-weight: 500;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(8px);
     }
-    .toast.error { display: block; background: rgba(239, 68, 68, 0.16); border: 1px solid var(--red); color: #fecaca; }
-    .toast.success { display: block; background: rgba(34, 197, 94, 0.16); border: 1px solid var(--green); color: #bbf7d0; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; }
+    @media (max-width: 600px) {
+      .toast { left: 12px; right: 12px; bottom: 14px; max-width: none; }
+    }
+    .toast.error { display: block; background: rgba(28, 12, 16, 0.94); border: 1px solid var(--red); color: #fecdd3; }
+    .toast.success { display: block; background: rgba(9, 28, 21, 0.94); border: 1px solid var(--green); color: #bbf7d0; }
+    .cfg-cat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 8px;
+      max-height: 290px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .cfg-cat-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: #0d0d11;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 0.86rem;
+    }
+    .cfg-cat-item.just-added {
+      border-color: var(--accent);
+      background: rgba(16, 185, 129, 0.12);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
     .account-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 8px 0;
+      padding: 9px 0;
       border-bottom: 1px solid var(--border);
       gap: 8px;
     }
     .account-row:last-child { border-bottom: none; }
     .bot-box {
-      background: #0a101d;
+      background: #0b0b0e;
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px;
+      border-radius: 10px;
+      padding: 11px;
       white-space: pre-wrap;
       font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.82rem;
+      font-size: 0.81rem;
       min-height: 90px;
       margin-bottom: 10px;
     }
     .pin-overlay {
       position: fixed;
       inset: 0;
-      background: rgba(11, 18, 32, 0.96);
+      background: rgba(9, 9, 11, 0.94);
+      backdrop-filter: blur(6px);
       display: none;
       align-items: center;
       justify-content: center;
@@ -188,11 +425,11 @@
     }
     .pin-card {
       width: 100%;
-      max-width: 360px;
+      max-width: 370px;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 22px;
     }
     .progress-bar {
       height: 6px;
@@ -223,10 +460,10 @@
       .charts-grid { grid-template-columns: 1fr; }
     }
     .chart-box {
-      background: #0a101d;
+      background: #0b0b0e;
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
+      border-radius: 12px;
+      padding: 13px;
     }
     .chart-title {
       font-size: 0.85rem;
@@ -247,10 +484,11 @@
       font-size: 0.78rem;
       margin-bottom: 3px;
       gap: 8px;
+      font-variant-numeric: tabular-nums;
     }
     .cat-bar-track {
       height: 7px;
-      background: var(--surface);
+      background: var(--surface-2);
       border-radius: 999px;
       overflow: hidden;
       border: 1px solid var(--border);
@@ -275,7 +513,10 @@
 <body>
   <div id="pinOverlay" class="pin-overlay">
     <div class="pin-card">
-      <h2 style="margin-top:0; font-size:1.2rem;">🔒 Acceso protegido</h2>
+      <h2 style="margin-top:0; font-size:1.2rem; display:flex; align-items:center; gap:8px;">
+        <svg class="icon-svg" style="width:18px;height:18px;color:var(--accent);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>Acceso protegido</span>
+      </h2>
       <p class="subtitle" style="margin-bottom:14px;">Ingresa tu clave del Dashboard para ver tus cuentas y movimientos.</p>
       <input id="pinInput" type="password" placeholder="Escribe tu PIN / clave" style="width:100%; margin-bottom:10px;" onkeydown="if(event.key==='Enter') unlockDashboard()" />
       <div id="pinError" class="bad" style="font-size:0.85rem; margin-bottom:8px; display:none;"></div>
@@ -284,15 +525,24 @@
   </div>
 
   <div id="casheaPayModal" class="pin-overlay" onclick="if(event.target===this) closeCasheaPayModal()">
-    <div class="pin-card" style="max-width: 400px;">
-      <h2 style="margin-top:0; font-size:1.15rem;">💳 Pagar cuota Cashea</h2>
+    <div class="pin-card" style="max-width: 420px;">
+      <h2 style="margin-top:0; font-size:1.15rem; display:flex; align-items:center; gap:8px;">
+        <svg class="icon-svg" style="width:18px;height:18px;color:var(--accent);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+        <span>Cerrar / Pagar cuota</span>
+      </h2>
       <div id="casheaPayInfo" class="subtitle" style="margin-bottom:12px;"></div>
-      <label for="casheaPayAccount">¿Desde qué cuenta deseas pagar?</label>
-      <select id="casheaPayAccount" style="width:100%; margin-bottom:10px;" onchange="updateCasheaPayPreview()"></select>
+      <label style="display:flex; align-items:center; gap:8px; margin-bottom:10px; cursor:pointer;">
+        <input id="casheaPayMarkOnly" type="checkbox" style="width:auto;" onchange="updateCasheaPayPreview()" />
+        <span>Solo marcar como pagada (ya la pagué por fuera, no mover cuentas)</span>
+      </label>
+      <div id="casheaPayAccWrap">
+        <label for="casheaPayAccount">¿Desde qué cuenta salió el dinero?</label>
+        <select id="casheaPayAccount" style="width:100%; margin-bottom:10px;" onchange="updateCasheaPayPreview()"></select>
+      </div>
       <div id="casheaPayPreview" class="subtitle" style="font-size:0.84rem; margin-bottom:14px; min-height:20px;"></div>
       <div style="display:flex; gap:8px;">
         <button type="button" class="secondary" style="flex:1;" onclick="closeCasheaPayModal()">Cancelar</button>
-        <button type="button" id="casheaPayConfirmBtn" style="flex:1;" onclick="confirmPayCashea()" disabled>Confirmar pago</button>
+        <button type="button" id="casheaPayConfirmBtn" style="flex:1;" onclick="confirmPayCashea()" disabled>Confirmar</button>
       </div>
     </div>
   </div>
@@ -317,8 +567,12 @@
         <input id="parallelInput" type="text" inputmode="decimal" placeholder="Paralelo (0=off)" style="width: 112px;" />
         <button class="secondary" onclick="saveParallelManual()">Paralelo</button>
         <button class="secondary" onclick="syncParallelApi()" title="Consultar paralelo">API Par.</button>
-        <button class="secondary" onclick="downloadBackup()" title="Descargar respaldo JSON">⬇️</button>
-        <button id="lockBtn" class="secondary" style="display:none;" onclick="lockDashboard()" title="Bloquear con PIN">🔒</button>
+        <button class="secondary icon-btn" onclick="downloadBackup()" title="Descargar respaldo JSON" aria-label="Descargar respaldo JSON">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </button>
+        <button id="lockBtn" class="secondary icon-btn" style="display:none;" onclick="lockDashboard()" title="Bloquear con PIN" aria-label="Bloquear con PIN">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </button>
       </div>
     </header>
 
@@ -335,43 +589,29 @@
         <div id="kpiLiquid" class="kpi-val">$0.00</div>
         <div id="kpiLiquidSub" class="kpi-sub">$0.00 efectivo · 0.00 Bs</div>
       </div>
-      <div class="card">
-        <div class="kpi-label">Deuda Cashea Pendiente</div>
+      <div class="card" id="kpiCasheaCard">
+        <div class="kpi-label" id="kpiCreditsLabel">Deuda Créditos / Cashea</div>
         <div id="kpiCashea" class="kpi-val warn">$0.00</div>
         <div id="kpiCasheaSub" class="kpi-sub">0 cuotas activas</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Planificados + Casa + Metas</div>
+        <div class="kpi-label" id="kpiCommittedLabel">Planificados + Apartado + Metas</div>
         <div id="kpiCommitted" class="kpi-val">$0.00</div>
         <div id="kpiCommittedSub" class="kpi-sub">Reservado fuera de gastos libres</div>
       </div>
-      <div class="card">
+      <div class="card" id="kpiBizCard">
         <div class="kpi-label" id="kpiBizLabel">Por Cobrar &amp; Emprendimiento</div>
         <div id="kpiReceivables" class="kpi-val">$0.00</div>
         <div id="kpiChpaSub" class="kpi-sub">Capital: $0.00 · Stock: 0</div>
       </div>
     </section>
 
-    <div class="grid-2">
-      <div class="card">
-        <h3 style="margin-top:0;">Cuentas Reales</h3>
-        <div id="accountsList"></div>
-        <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-          <select id="adjAccount"></select>
-          <input id="adjBalance" type="text" inputmode="decimal" placeholder="Ej. 130.000,00" style="width:150px;" />
-          <button class="secondary" onclick="adjustBalance()" title="Para establecer tu saldo inicial">Fijar Saldo</button>
-          <button onclick="reconcileBalance()" title="Si el banco tiene menos o más que la app, registra la diferencia">Cuadrar Banco</button>
-        </div>
-        <div class="subtitle" style="margin-top:6px;">
-          ¿Tu banco tiene menos de lo que dice la app? Usa <strong>Cuadrar Banco</strong> para registrar el faltante como gasto olvidado.
-        </div>
-      </div>
-
+    <div class="stack-flow">
       <div class="card">
         <div class="tabs">
           <button class="tab-btn active" onclick="showTab('expense', this)">Gasto</button>
           <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
-          <button class="tab-btn" onclick="showTab('cashea', this)">Cashea</button>
+          <button class="tab-btn" id="tabBtnCredits" onclick="showTab('cashea', this)">Créditos / Cashea</button>
           <button class="tab-btn" onclick="showTab('planned', this)">Pendiente</button>
           <button class="tab-btn" id="tabBtnBusiness" onclick="showTab('chpa', this)">Emprendimiento</button>
           <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
@@ -379,6 +619,10 @@
           <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
           <button class="tab-btn" onclick="showTab('bot', this)">Bot Telegram</button>
           <button class="tab-btn" onclick="showTab('security', this); loadSecurityLogs();">Seguridad</button>
+          <button class="tab-btn tab-config-btn" onclick="showTab('config', this)">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span>Personalizar</span>
+          </button>
         </div>
 
         <div id="tab-expense" class="tab-pane">
@@ -445,18 +689,15 @@
               <label>Fecha</label>
               <input id="incDate" type="date" />
             </div>
-            <div>
+            <div id="incScheduleWrap">
               <label>Tramo de Cobro (opcional)</label>
               <select id="incSchedule">
                 <option value="">Sin reparto automático</option>
-                <option value="tramo_15_17">15 al 17 ($150 → aparta $50 Casa)</option>
-                <option value="tramo_21_24">21 al 24 ($250 → aparta $100 Casa)</option>
-                <option value="tramo_30_05">30 al 05 ($300 → aparta $75 Casa)</option>
               </select>
             </div>
             <div>
               <label>Descripción</label>
-              <input id="incDesc" type="text" placeholder="Ej. Cobro quincena / Venta cachapas" />
+              <input id="incDesc" type="text" placeholder="Ej. Cobro quincena / Venta / Honorarios" />
             </div>
             <div id="incRateWrap" style="display:none;">
               <label>Tasa a aplicar</label>
@@ -475,10 +716,22 @@
         </div>
 
         <div id="tab-cashea" class="tab-pane" style="display:none;">
+          <div class="subtitle" style="margin-bottom:8px;">
+            Solo registro y control de cuotas: la app no cobra ni mueve dinero en Cashea, Krece o bancos automáticamente.
+          </div>
           <div class="form-grid">
-            <div class="full">
+            <div>
+              <label>Plataforma / Tipo</label>
+              <select id="casProvider">
+                <option value="Cashea">Cashea</option>
+                <option value="Krece">Krece</option>
+                <option value="Tarjeta de Crédito">Tarjeta de Crédito</option>
+                <option value="Otro crédito">Otro crédito</option>
+              </select>
+            </div>
+            <div>
               <label>Producto / Compra</label>
-              <input id="casDesc" type="text" placeholder="Ej. Colchón / Caucho moto" />
+              <input id="casDesc" type="text" placeholder="Ej. Electrodoméstico / Compra en cuotas" />
             </div>
             <div>
               <label>Total Compra ($)</label>
@@ -489,7 +742,7 @@
               <input id="casDown" type="text" inputmode="decimal" placeholder="40" />
             </div>
             <div>
-              <label>Cuenta que paga inicial</label>
+              <label>Cuenta que paga inicial (si hubo)</label>
               <select id="casAccount"></select>
             </div>
             <div>
@@ -505,7 +758,7 @@
               <input id="casFirstDate" type="date" />
             </div>
             <div class="full">
-              <button onclick="submitCashea()">Registrar Compra Cashea</button>
+              <button onclick="submitCashea()">Registrar Compra en Cuotas</button>
             </div>
           </div>
         </div>
@@ -514,7 +767,7 @@
           <div class="form-grid">
             <div class="full">
               <label>Gasto pendiente por hacer</label>
-              <input id="planDesc" type="text" placeholder="Ej. Caucho nuevo + balanceo de moto" />
+              <input id="planDesc" type="text" placeholder="Ej. Mantenimiento / Reparación pendiente" />
             </div>
             <div>
               <label>Monto estimado ($)</label>
@@ -637,7 +890,7 @@
           <div class="form-grid">
             <div>
               <label>Gasto fijo mensual</label>
-              <input id="fixedDesc" type="text" placeholder="Ej. Comida mamá / Internet" />
+              <input id="fixedDesc" type="text" placeholder="Ej. Internet / Alquiler / Servicio" />
             </div>
             <div>
               <label>Monto mensual ($)</label>
@@ -662,8 +915,120 @@
           <div id="fixedList" style="margin-top:10px;"></div>
         </div>
 
+        <div id="tab-config" class="tab-pane" style="display:none;">
+          <div class="subtabs">
+            <button type="button" class="subtab-btn active" id="subtabBtnModules" onclick="showConfigSubtab('modules', this)">Módulos</button>
+            <button type="button" class="subtab-btn" id="subtabBtnAccounts" onclick="showConfigSubtab('accounts', this)">Cuentas</button>
+            <button type="button" class="subtab-btn" id="subtabBtnCategories" onclick="showConfigSubtab('categories', this)">Categorías</button>
+            <button type="button" class="subtab-btn" id="subtabBtnPlanning" onclick="showConfigSubtab('planning', this)">Planificación</button>
+          </div>
+
+          <div id="cfg-sub-modules" class="cfg-subpane">
+            <div class="subtitle" style="margin-bottom:10px;">Activa o desactiva secciones del sistema según lo que uses.</div>
+            <div class="toggle-list">
+              <label class="toggle-row" for="cfgCreditsEnabled">
+                <div>
+                  <span class="toggle-title">Créditos y Cuotas (Cashea, Krece, Tarjeta)</span>
+                  <span class="toggle-desc">Muestra u oculta la pestaña, tabla de cuotas pendientes y tarjeta de deuda.</span>
+                </div>
+                <span class="switch">
+                  <input id="cfgCreditsEnabled" type="checkbox" onchange="cfgSaveModules()" />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="cfgBusinessEnabled">
+                <div>
+                  <span class="toggle-title">Emprendimiento / Negocio</span>
+                  <span class="toggle-desc">Muestra u oculta la pestaña de inversión, capital por recuperar, stock y ganancias.</span>
+                </div>
+                <span class="switch">
+                  <input id="cfgBusinessEnabled" type="checkbox" onchange="cfgSaveModules()" />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+
+              <label class="toggle-row" for="cfgPlanEnabled">
+                <div>
+                  <span class="toggle-title">Planificación automática de cobros</span>
+                  <span class="toggle-desc">Activa tramos de ingreso y cálculo automático de apartado al registrar un pago.</span>
+                </div>
+                <span class="switch">
+                  <input id="cfgPlanEnabled" type="checkbox" onchange="cfgSavePlanning()" />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+            </div>
+            <div class="form-grid">
+              <div>
+                <label>Nombre del módulo de créditos</label>
+                <input id="cfgCreditLabel" type="text" placeholder="Créditos / Cashea" />
+              </div>
+              <div style="display:flex; align-items:flex-end;">
+                <button type="button" class="secondary" style="width:100%;" onclick="cfgSaveModules()">Guardar nombre</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="cfg-sub-accounts" class="cfg-subpane" style="display:none;">
+            <div class="form-grid">
+              <div>
+                <label>Nueva cuenta (Zelle, PayPal, Banco...)</label>
+                <input id="cfgAccName" type="text" placeholder="Ej. Zelle / Banesco / PayPal" />
+              </div>
+              <div>
+                <label>Moneda</label>
+                <select id="cfgAccCurrency">
+                  <option value="USD">Dólares ($)</option>
+                  <option value="Bs">Bolívares (Bs)</option>
+                </select>
+              </div>
+              <div class="full" style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" onclick="cfgAddAccount()">Agregar Cuenta</button>
+              </div>
+              <div class="full" id="cfgAccountsList"></div>
+            </div>
+          </div>
+
+          <div id="cfg-sub-categories" class="cfg-subpane" style="display:none;">
+            <div class="form-grid">
+              <div style="display:flex; gap:8px;" class="full">
+                <input id="cfgCatName" type="text" placeholder="Ej. Carro / Mascota / Gimnasio" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();cfgAddCategory();}" />
+                <button type="button" onclick="cfgAddCategory()">Agregar Categoría</button>
+              </div>
+              <div class="full subtitle" id="cfgCategoriesTitle" style="font-size:0.78rem;">Categorías activas (ya disponibles en Gasto, Pendiente, Créditos y Fijos / Mes):</div>
+              <div class="full cfg-cat-grid" id="cfgCategoriesList"></div>
+            </div>
+          </div>
+
+          <div id="cfg-sub-planning" class="cfg-subpane" style="display:none;">
+            <div id="cfgPlanDisabledHint" class="account-row" style="display:none; background:#0d0d11; padding:10px 12px; border-radius:10px; border:1px solid var(--border); margin-bottom:12px;">
+              <span class="subtitle">La planificación automática está desactivada.</span>
+              <button type="button" class="small" onclick="cfgEnablePlanningNow()">Activar ahora</button>
+            </div>
+            <div class="form-grid">
+              <div>
+                <label>Nombre del apartado</label>
+                <input id="cfgReserveLabel" type="text" placeholder="Ej. Casa, Alquiler, Fondo" />
+              </div>
+              <div style="display:flex; align-items:flex-end;">
+                <button type="button" class="secondary" style="width:100%;" onclick="cfgSavePlanning()">Guardar nombre apartado</button>
+              </div>
+              <div class="full" id="cfgPlanningExtra">
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+                  <input id="cfgSchLabel" type="text" placeholder="Ej. Quincena 15" style="flex:1 1 120px;" />
+                  <input id="cfgSchExp" type="text" inputmode="decimal" placeholder="Ingreso $" style="width:95px;" />
+                  <input id="cfgSchRes" type="text" inputmode="decimal" placeholder="Apartar $" style="width:95px;" />
+                  <button type="button" class="small" onclick="cfgAddSchedule()">+ Tramo</button>
+                </div>
+                <div id="cfgScheduleList"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div id="tab-bot" class="tab-pane" style="display:none;">
-          <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "cachapa") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
+          <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "emprendimiento") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
           <div class="bot-actions">
             <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" />
             <button onclick="sendBotCmd()">Enviar</button>
@@ -680,6 +1045,20 @@
             </div>
           </div>
           <div class="table-wrap" id="securityLogsTable"><div class="subtitle">Cargando registros...</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Cuentas Reales</h3>
+        <div id="accountsList" class="accounts-grid"></div>
+        <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+          <select id="adjAccount"></select>
+          <input id="adjBalance" type="text" inputmode="decimal" placeholder="Ej. 130.000,00" style="width:150px;" />
+          <button class="secondary" onclick="adjustBalance()" title="Para establecer tu saldo inicial">Fijar Saldo</button>
+          <button onclick="reconcileBalance()" title="Si el banco tiene menos o más que la app, registra la diferencia">Cuadrar Banco</button>
+        </div>
+        <div class="subtitle" style="margin-top:6px;">
+          ¿Tu banco tiene menos de lo que dice la app? Usa <strong>Cuadrar Banco</strong> para registrar el faltante como gasto olvidado.
         </div>
       </div>
     </div>
@@ -719,8 +1098,10 @@
 
     <div class="grid-2">
       <div class="card">
-        <h3 style="margin-top:0;">Cuotas Cashea Pendientes</h3>
-        <div class="table-wrap" id="casheaTable"></div>
+        <div id="creditsListSection">
+          <h3 style="margin-top:0;" id="creditsSectionTitle">Cuotas Pendientes (Cashea / Krece / Tarjeta)</h3>
+          <div class="table-wrap" id="casheaTable"></div>
+        </div>
         <h3 style="margin-top:18px;">Gastos Planificados Pendientes</h3>
         <div class="table-wrap" id="plannedTable"></div>
         <h3 style="margin-top:18px;">Préstamos por Cobrar</h3>
@@ -748,6 +1129,7 @@
 
   <script>
     let currentData = null;
+    let lastAddedCategory = '';
     const PIN_STORAGE_KEY = 'fin_dashboard_pin';
     const CATEGORIES = [
       'Casa', 'Moto / Gasolina', 'Comida', 'Otros / Antojos', 'Personal / Salidas',
@@ -962,21 +1344,46 @@
       btn.classList.add('active');
     }
 
-    function populateSelectors(accounts) {
+    function showConfigSubtab(name, btn) {
+      document.querySelectorAll('.cfg-subpane').forEach(p => p.style.display = 'none');
+      document.querySelectorAll('.subtab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('cfg-sub-' + name).style.display = 'block';
+      btn.classList.add('active');
+    }
+
+    function cfgEnablePlanningNow() {
+      document.getElementById('cfgPlanEnabled').checked = true;
+      cfgSavePlanning();
+    }
+
+    function populateSelectors(accounts, categoriesList = CATEGORIES, paySchedule = [], planningConfig = {}) {
       const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'casAccount', 'chpaAccount', 'loanAccount', 'fixedPayAccount'];
       for (const id of accSelectors) {
         const el = document.getElementById(id);
         if (!el) continue;
         const prev = el.value;
         el.innerHTML = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
-        if (prev) el.value = prev;
+        if (prev && accounts.some(a => a.id === prev)) el.value = prev;
       }
+      const cats = Array.isArray(categoriesList) && categoriesList.length > 0 ? categoriesList : CATEGORIES;
       ['expCategory', 'casCategory', 'planCategory', 'fixedCategory'].forEach(id => {
         const el = document.getElementById(id);
-        if (el && !el.options.length) {
-          el.innerHTML = CATEGORIES.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
-        }
+        if (!el) return;
+        const prev = el.value;
+        el.innerHTML = cats.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
+        if (prev && cats.includes(prev)) el.value = prev;
       });
+      const schEl = document.getElementById('incSchedule');
+      if (schEl) {
+        const prev = schEl.value;
+        const resLabel = planningConfig.reserveLabel || 'Apartado';
+        schEl.innerHTML = '<option value="">Sin reparto automático</option>' +
+          (paySchedule || []).map(s => {
+            const resAmt = s.reserveUsd !== undefined ? s.reserveUsd : (s.houseContributionUsd || 0);
+            return `<option value="${escHtml(s.id)}">${escHtml(s.label)} ($${fmtNum(s.expectedUsd)} → aparta $${fmtNum(resAmt)} ${escHtml(resLabel)})</option>`;
+          }).join('');
+        if (prev) schEl.value = prev;
+      }
     }
 
     function updateConversionPreview() {
@@ -1073,7 +1480,22 @@
     function render(data) {
       currentData = data;
       const { state, summary } = data;
-      populateSelectors(summary.accounts);
+      const planning = summary.planningConfig || { enabled: false, reserveLabel: 'Apartado' };
+      const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea', businessEnabled: true };
+      populateSelectors(summary.accounts, summary.categories, summary.paySchedule, planning);
+
+      document.getElementById('incScheduleWrap').style.display = planning.enabled ? 'block' : 'none';
+      if (!planning.enabled) document.getElementById('incSchedule').value = '';
+
+      document.getElementById('kpiCasheaCard').style.display = modules.creditsEnabled ? 'block' : 'none';
+      document.getElementById('tabBtnCredits').style.display = modules.creditsEnabled ? 'inline-flex' : 'none';
+      document.getElementById('tabBtnCredits').textContent = modules.creditLabel;
+      document.getElementById('kpiCreditsLabel').textContent = `Deuda ${modules.creditLabel}`;
+      document.getElementById('creditsSectionTitle').textContent = `Cuotas Pendientes (${modules.creditLabel})`;
+      document.getElementById('creditsListSection').style.display = modules.creditsEnabled ? 'block' : 'none';
+
+      document.getElementById('kpiBizCard').style.display = modules.businessEnabled ? 'block' : 'none';
+      document.getElementById('tabBtnBusiness').style.display = modules.businessEnabled ? 'inline-flex' : 'none';
 
       document.getElementById('bcvDisplay').textContent = summary.bcvRate > 0 ? `${fmtNum(summary.bcvRate)} Bs/$` : 'Sin definir';
       document.getElementById('bcvDateDisplay').textContent = summary.bcvUpdatedAt
@@ -1105,7 +1527,12 @@
       document.getElementById('kpiCasheaSub').textContent = `${summary.pendingInstallments.length} cuota(s) · ${fmtNum(summary.casheaPendingBs)} Bs`;
 
       document.getElementById('kpiCommitted').textContent = `$${fmtNum(summary.plannedPendingUsd + summary.houseReservedUsd + summary.goalsSavedUsd)}`;
-      document.getElementById('kpiCommittedSub').textContent = `Plan: $${fmtNum(summary.plannedPendingUsd)} · Casa: $${fmtNum(summary.houseReservedUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`;
+      document.getElementById('kpiCommittedLabel').textContent = planning.enabled
+        ? `Planificados + ${planning.reserveLabel} + Metas`
+        : 'Planificados + Metas';
+      document.getElementById('kpiCommittedSub').textContent = planning.enabled
+        ? `Plan: $${fmtNum(summary.plannedPendingUsd)} · ${planning.reserveLabel}: $${fmtNum(summary.houseReservedUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`
+        : `Planificados: $${fmtNum(summary.plannedPendingUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`;
 
       document.getElementById('kpiReceivables').textContent = `$${fmtNum(summary.receivablesUsd)}`;
       const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
@@ -1132,25 +1559,25 @@
           eqText = `≈ $${fmtNum(a.equivalentUsd)} BCV · ~$${fmtNum(a.equivalentUsdParallel)} paral.`;
         }
         return `
-          <div class="account-row">
+          <div class="account-card">
             <div>
               <strong>${escHtml(a.name)}</strong>
-              <div style="font-size:0.78rem; color:var(--muted);">Moneda: ${escHtml(a.currency)}</div>
+              <div style="font-size:0.76rem; color:var(--muted);">Moneda: ${escHtml(a.currency)}</div>
             </div>
             <div style="text-align:right;">
               <div><strong>${fmtNum(a.balance)} ${escHtml(a.currency)}</strong></div>
-              <div style="font-size:0.78rem; color:var(--muted);">${eqText}</div>
+              <div style="font-size:0.76rem; color:var(--muted);">${eqText}</div>
             </div>
           </div>
         `;
       }).join('');
 
       document.getElementById('casheaTable').innerHTML = summary.pendingInstallments.length === 0
-        ? '<div class="subtitle">Sin cuotas Cashea pendientes.</div>'
+        ? '<div class="subtitle">Sin cuotas pendientes.</div>'
         : `<table><tr><th>Compra</th><th>Vence</th><th>Monto</th><th></th></tr>${
             summary.pendingInstallments.map(q => `
               <tr>
-                <td>${escHtml(q.debtDescription)} (#${q.number})</td>
+                <td><span class="subtitle">[${escHtml(q.provider || 'Cashea')}]</span> ${escHtml(q.debtDescription)} (#${q.number})</td>
                 <td>${formatDateVE(q.dueDate)}</td>
                 <td>$${fmtNum(q.amountUsd)}</td>
                 <td><button class="small" onclick="openCasheaPayModal('${escHtml(q.debtId)}','${escHtml(q.installmentId)}')">Pagar</button></td>
@@ -1204,6 +1631,72 @@
       renderTransactionsOnly();
       renderFixedAndProjection(data);
       renderCharts(data.charts);
+      renderConfigPanel(data);
+    }
+
+    function renderConfigPanel(data) {
+      const { summary } = data;
+      const planning = summary.planningConfig || { enabled: false, reserveLabel: 'Apartado' };
+      const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea', businessEnabled: true };
+
+      document.getElementById('cfgPlanEnabled').checked = Boolean(planning.enabled);
+      if (document.activeElement !== document.getElementById('cfgReserveLabel')) {
+        document.getElementById('cfgReserveLabel').value = planning.reserveLabel || 'Apartado';
+      }
+      document.getElementById('cfgPlanningExtra').style.display = planning.enabled ? 'block' : 'none';
+      const hintEl = document.getElementById('cfgPlanDisabledHint');
+      if (hintEl) hintEl.style.display = planning.enabled ? 'none' : 'flex';
+
+      document.getElementById('cfgCreditsEnabled').checked = modules.creditsEnabled !== false;
+      if (document.activeElement !== document.getElementById('cfgCreditLabel')) {
+        document.getElementById('cfgCreditLabel').value = modules.creditLabel || 'Créditos / Cashea';
+      }
+      document.getElementById('cfgBusinessEnabled').checked = modules.businessEnabled !== false;
+
+      document.getElementById('cfgAccountsList').innerHTML = (summary.accounts || []).map(a => `
+        <div class="account-row">
+          <span><strong>${escHtml(a.name)}</strong> (${escHtml(a.currency)}) · ${fmtNum(a.balance)}</span>
+          <div style="display:flex; gap:4px;">
+            <button type="button" class="small secondary" onclick="cfgRenameAccount('${escHtml(a.id)}','${escHtml(a.name)}')">Renombrar</button>
+            <button type="button" class="small secondary" onclick="cfgDeleteAccount('${escHtml(a.id)}')">✕</button>
+          </div>
+        </div>
+      `).join('');
+
+      const cats = summary.categories || [];
+      const catTitleEl = document.getElementById('cfgCategoriesTitle');
+      if (catTitleEl) {
+        catTitleEl.textContent = `Categorías activas (${cats.length}) — ya aparecen en Gasto, Pendiente, Créditos y Fijos / Mes:`;
+      }
+      const catListEl = document.getElementById('cfgCategoriesList');
+      catListEl.innerHTML = cats.map(c => {
+        const isJustAdded = lastAddedCategory && c.toLowerCase() === lastAddedCategory.toLowerCase();
+        return `
+          <div class="cfg-cat-item${isJustAdded ? ' just-added' : ''}" data-cat="${escHtml(c)}">
+            <span style="overflow:hidden; text-overflow:ellipsis;">${escHtml(c)}</span>
+            <div style="display:flex; gap:4px; flex-shrink:0;">
+              <button type="button" class="small secondary" onclick="cfgRenameCategory('${escHtml(c)}')">Renombrar</button>
+              <button type="button" class="small secondary" onclick="cfgDeleteCategory('${escHtml(c)}')">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      if (lastAddedCategory) {
+        const addedEl = catListEl.querySelector('.cfg-cat-item.just-added');
+        if (addedEl) addedEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+
+      document.getElementById('cfgScheduleList').innerHTML = (summary.paySchedule || []).length === 0
+        ? '<div class="subtitle">Sin tramos configurados aún.</div>'
+        : (summary.paySchedule || []).map(s => {
+            const resAmt = s.reserveUsd !== undefined ? s.reserveUsd : (s.houseContributionUsd || 0);
+            return `
+              <div class="account-row">
+                <span>${escHtml(s.label)} ($${fmtNum(s.expectedUsd)} → aparta $${fmtNum(resAmt)})</span>
+                <button type="button" class="small secondary" onclick="cfgDeleteSchedule('${escHtml(s.id)}')">✕</button>
+              </div>
+            `;
+          }).join('');
     }
 
     function renderCharts(charts) {
@@ -1530,6 +2023,7 @@
     }
     function submitCashea() {
       runAction('/api/cashea', {
+        provider: document.getElementById('casProvider').value,
         description: document.getElementById('casDesc').value,
         totalUsd: document.getElementById('casTotal').value,
         downPaymentUsd: document.getElementById('casDown').value,
@@ -1538,7 +2032,7 @@
         installmentsCount: document.getElementById('casCount').value,
         category: document.getElementById('casCategory').value,
         firstDueDate: document.getElementById('casFirstDate').value || undefined
-      }, 'Compra Cashea registrada.', ['casDesc', 'casTotal', 'casDown', 'casFirstDate']);
+      }, 'Compra en cuotas registrada.', ['casDesc', 'casTotal', 'casDown', 'casFirstDate']);
     }
     let pendingCasheaPayTarget = null;
     function openCasheaPayModal(debtId, installmentId) {
@@ -1564,6 +2058,7 @@
           `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)}) — Disp: ${fmtNum(a.balance)} ${escHtml(a.currency)}</option>`
         ).join('');
       sel.value = '';
+      document.getElementById('casheaPayMarkOnly').checked = false;
       updateCasheaPayPreview();
       document.getElementById('casheaPayModal').style.display = 'flex';
     }
@@ -1575,10 +2070,20 @@
     function updateCasheaPayPreview() {
       const previewEl = document.getElementById('casheaPayPreview');
       const confirmBtn = document.getElementById('casheaPayConfirmBtn');
+      const markOnly = document.getElementById('casheaPayMarkOnly').checked;
+      document.getElementById('casheaPayAccWrap').style.display = markOnly ? 'none' : 'block';
+
+      if (markOnly && pendingCasheaPayTarget) {
+        previewEl.className = 'ok';
+        previewEl.textContent = `Se marcará la cuota #${pendingCasheaPayTarget.number} ($${fmtNum(pendingCasheaPayTarget.amountUsd)}) como pagada sin tocar tus cuentas.`;
+        confirmBtn.disabled = false;
+        return;
+      }
+
       const accountId = document.getElementById('casheaPayAccount').value;
       if (!pendingCasheaPayTarget || !currentData || !accountId) {
         previewEl.className = 'subtitle';
-        previewEl.textContent = 'Elige la cuenta desde donde saldrá el dinero.';
+        previewEl.textContent = 'Elige la cuenta desde donde salió el dinero.';
         confirmBtn.disabled = true;
         return;
       }
@@ -1620,8 +2125,9 @@
     }
     async function confirmPayCashea() {
       if (!pendingCasheaPayTarget) return;
+      const markOnly = document.getElementById('casheaPayMarkOnly').checked;
       const accountId = document.getElementById('casheaPayAccount').value;
-      if (!accountId) {
+      if (!markOnly && !accountId) {
         showToast('Selecciona la cuenta con la que vas a pagar.', 'error');
         return;
       }
@@ -1630,14 +2136,68 @@
         {
           debtId: pendingCasheaPayTarget.debtId,
           installmentId: pendingCasheaPayTarget.installmentId,
-          accountId
+          accountId: markOnly ? null : accountId,
+          markOnly
         },
-        'Cuota Cashea pagada.'
+        markOnly ? 'Cuota marcada como pagada.' : 'Cuota pagada y descontada.'
       );
       if (ok) {
         pendingCasheaPayTarget = null;
         document.getElementById('casheaPayModal').style.display = 'none';
       }
+    }
+    function cfgAddAccount() {
+      runAction('/api/accounts/add', {
+        name: document.getElementById('cfgAccName').value,
+        currency: document.getElementById('cfgAccCurrency').value
+      }, 'Cuenta agregada.', ['cfgAccName']);
+    }
+    function cfgRenameAccount(accountId, currentName) {
+      const name = prompt('Nuevo nombre para la cuenta:', currentName);
+      if (!name) return;
+      runAction('/api/accounts/rename', { accountId, name }, 'Cuenta renombrada.');
+    }
+    function cfgDeleteAccount(accountId) {
+      if (!confirm('¿Eliminar esta cuenta? (Debe estar en 0).')) return;
+      runAction('/api/accounts/delete', { accountId }, 'Cuenta eliminada.');
+    }
+    async function cfgAddCategory() {
+      const name = document.getElementById('cfgCatName').value.trim();
+      lastAddedCategory = name;
+      const ok = await runAction('/api/categories/add', { name }, `Categoría "${name}" agregada.`, ['cfgCatName']);
+      if (!ok) lastAddedCategory = '';
+    }
+    function cfgRenameCategory(oldName) {
+      const newName = prompt('Nuevo nombre para la categoría:', oldName);
+      if (!newName) return;
+      runAction('/api/categories/rename', { oldName, newName }, 'Categoría renombrada.');
+    }
+    function cfgDeleteCategory(name) {
+      if (!confirm(`¿Eliminar categoría "${name}"?`)) return;
+      runAction('/api/categories/delete', { name }, 'Categoría eliminada.');
+    }
+    function cfgSavePlanning() {
+      runAction('/api/planning/config', {
+        enabled: document.getElementById('cfgPlanEnabled').checked,
+        reserveLabel: document.getElementById('cfgReserveLabel').value
+      }, 'Planificación actualizada.');
+    }
+    function cfgAddSchedule() {
+      runAction('/api/planning/schedule/add', {
+        label: document.getElementById('cfgSchLabel').value,
+        expectedUsd: document.getElementById('cfgSchExp').value,
+        reserveUsd: document.getElementById('cfgSchRes').value
+      }, 'Tramo agregado.', ['cfgSchLabel', 'cfgSchExp', 'cfgSchRes']);
+    }
+    function cfgDeleteSchedule(scheduleId) {
+      runAction('/api/planning/schedule/delete', { scheduleId }, 'Tramo eliminado.');
+    }
+    function cfgSaveModules() {
+      runAction('/api/modules/config', {
+        creditsEnabled: document.getElementById('cfgCreditsEnabled').checked,
+        creditLabel: document.getElementById('cfgCreditLabel').value,
+        businessEnabled: document.getElementById('cfgBusinessEnabled').checked
+      }, 'Módulos actualizados.');
     }
     function submitPlanned() {
       runAction('/api/planned', {
@@ -1737,7 +2297,7 @@
         const authRes = await fetch('/api/auth/status');
         const authData = await authRes.json();
         if (authData.pinRequired) {
-          document.getElementById('lockBtn').style.display = 'inline-block';
+          document.getElementById('lockBtn').style.display = 'inline-flex';
         }
       } catch (_) {}
 

@@ -17,6 +17,20 @@ const CATEGORIES = [
   'Suscripciones / Cloud'
 ];
 
+const STARTER_CATEGORIES = [
+  'Hogar / Alquiler',
+  'Transporte / Combustible',
+  'Comida / Mercado',
+  'Servicios / Internet',
+  'Salud',
+  'Ocio / Antojos',
+  'Mascota',
+  'Créditos / Cuotas',
+  'Capital Emprendimiento',
+  'Préstamos dados',
+  'Otros'
+];
+
 const DEFAULT_PAY_SCHEDULE = [
   { id: 'tramo_15_17', label: '15 al 17 de cada mes', expectedUsd: 150, houseContributionUsd: 50 },
   { id: 'tramo_21_24', label: '21 al 24 de cada mes', expectedUsd: 250, houseContributionUsd: 100 },
@@ -107,8 +121,22 @@ function assertValidRate(rateValue, label = 'BCV') {
 }
 
 function createDefaultLedger(options = {}) {
+  const starterMode = Boolean(options.starterMode);
   const initialBcvRate = options.bcvRate ? assertValidRate(options.bcvRate, 'BCV') : 0;
   const initialParallelRate = options.parallelRate ? assertValidRate(options.parallelRate, 'paralela') : 0;
+  const defaultAccounts = starterMode
+    ? [{ id: 'efectivo_usd', name: 'Efectivo $', currency: 'USD', balance: 0 }]
+    : [
+        { id: 'efectivo_usd', name: 'Efectivo $', currency: 'USD', balance: 0 },
+        { id: 'bdv_bs', name: 'Banco de Venezuela', currency: 'Bs', balance: 0 },
+        { id: 'banesco_bs', name: 'Banesco', currency: 'Bs', balance: 0 },
+        { id: 'mercantil_bs', name: 'Mercantil', currency: 'Bs', balance: 0 },
+        { id: 'binance_usd', name: 'Binance (USDT / $)', currency: 'USD', balance: 0 }
+      ];
+  const planningEnabled = options.planningEnabled !== undefined
+    ? Boolean(options.planningEnabled)
+    : !starterMode;
+
   return {
     version: 1,
     bcvRate: initialBcvRate,
@@ -117,14 +145,18 @@ function createDefaultLedger(options = {}) {
     parallelRate: initialParallelRate,
     parallelUpdatedAt: initialParallelRate > 0 ? new Date().toISOString() : null,
     parallelSource: initialParallelRate > 0 ? (options.parallelSource || 'manual') : null,
-    accounts: [
-      { id: 'efectivo_usd', name: 'Efectivo $', currency: 'USD', balance: 0 },
-      { id: 'bdv_bs', name: 'Banco de Venezuela', currency: 'Bs', balance: 0 },
-      { id: 'banesco_bs', name: 'Banesco', currency: 'Bs', balance: 0 },
-      { id: 'mercantil_bs', name: 'Mercantil', currency: 'Bs', balance: 0 },
-      { id: 'binance_usd', name: 'Binance (USDT / $)', currency: 'USD', balance: 0 }
-    ],
-    paySchedule: cloneState(DEFAULT_PAY_SCHEDULE),
+    accounts: defaultAccounts,
+    categories: cloneState(starterMode ? STARTER_CATEGORIES : CATEGORIES),
+    paySchedule: starterMode ? [] : cloneState(DEFAULT_PAY_SCHEDULE),
+    planningConfig: {
+      enabled: planningEnabled,
+      reserveLabel: String(options.reserveLabel || (starterMode ? 'Apartado' : 'Casa')).trim() || 'Apartado'
+    },
+    modulesConfig: {
+      creditsEnabled: options.creditsEnabled !== undefined ? Boolean(options.creditsEnabled) : true,
+      creditLabel: String(options.creditLabel || 'Créditos / Cashea').trim() || 'Créditos / Cashea',
+      businessEnabled: options.businessEnabled !== undefined ? Boolean(options.businessEnabled) : true
+    },
     houseReservedUsd: 0,
     businessConfig: {
       name: String(options.businessName || 'Emprendimiento').trim() || 'Emprendimiento',
@@ -172,6 +204,25 @@ function normalizeLedger(state) {
   } else {
     next.businessConfig.name = String(next.businessConfig.name || 'Emprendimiento').trim() || 'Emprendimiento';
     next.businessConfig.unitLabel = String(next.businessConfig.unitLabel || 'unidades').trim() || 'unidades';
+  }
+  if (!Array.isArray(next.categories) || next.categories.length === 0) {
+    next.categories = cloneState(CATEGORIES);
+  }
+  if (!Array.isArray(next.paySchedule)) {
+    next.paySchedule = cloneState(DEFAULT_PAY_SCHEDULE);
+  }
+  if (!next.planningConfig || typeof next.planningConfig !== 'object') {
+    next.planningConfig = { enabled: true, reserveLabel: 'Casa' };
+  } else {
+    next.planningConfig.enabled = Boolean(next.planningConfig.enabled);
+    next.planningConfig.reserveLabel = String(next.planningConfig.reserveLabel || 'Casa').trim() || 'Casa';
+  }
+  if (!next.modulesConfig || typeof next.modulesConfig !== 'object') {
+    next.modulesConfig = { creditsEnabled: true, creditLabel: 'Créditos / Cashea', businessEnabled: true };
+  } else {
+    next.modulesConfig.creditsEnabled = next.modulesConfig.creditsEnabled !== false;
+    next.modulesConfig.creditLabel = String(next.modulesConfig.creditLabel || 'Créditos / Cashea').trim() || 'Créditos / Cashea';
+    next.modulesConfig.businessEnabled = next.modulesConfig.businessEnabled !== false;
   }
   return next;
 }
@@ -330,6 +381,201 @@ function setBusinessConfig(state, { name, unitLabel } = {}) {
   return next;
 }
 
+function slugifyAccountId(name, currency) {
+  const base = String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24) || 'cuenta';
+  const suffix = currency === 'Bs' ? 'bs' : 'usd';
+  return `${base}_${suffix}`;
+}
+
+function addAccount(state, { name, currency = 'USD', initialBalance = 0 } = {}) {
+  const next = normalizeLedger(state);
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    const err = new Error('Debes indicar el nombre de la cuenta o banco.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const cleanCurrency = currency === 'Bs' ? 'Bs' : 'USD';
+  const bal = parseMoney(initialBalance === '' || initialBalance == null ? 0 : initialBalance);
+  if (!Number.isFinite(bal) || bal < 0) {
+    const err = new Error('El saldo inicial debe ser mayor o igual a 0.');
+    err.code = 'INVALID_AMOUNT';
+    throw err;
+  }
+  if (next.accounts.some(a => a.name.toLowerCase() === cleanName.toLowerCase())) {
+    const err = new Error(`Ya existe una cuenta llamada "${cleanName}".`);
+    err.code = 'DUPLICATE_ACCOUNT';
+    throw err;
+  }
+  let id = slugifyAccountId(cleanName, cleanCurrency);
+  while (next.accounts.some(a => a.id === id)) {
+    id = `${slugifyAccountId(cleanName, cleanCurrency)}_${Math.random().toString(36).slice(2, 5)}`;
+  }
+  next.accounts.push({
+    id,
+    name: cleanName.slice(0, 40),
+    currency: cleanCurrency,
+    balance: round2(bal)
+  });
+  return next;
+}
+
+function renameAccount(state, { accountId, name } = {}) {
+  const next = normalizeLedger(state);
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    const err = new Error('El nuevo nombre de la cuenta no puede estar vacío.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const account = findAccount(next, accountId);
+  if (next.accounts.some(a => a.id !== accountId && a.name.toLowerCase() === cleanName.toLowerCase())) {
+    const err = new Error(`Ya existe otra cuenta llamada "${cleanName}".`);
+    err.code = 'DUPLICATE_ACCOUNT';
+    throw err;
+  }
+  account.name = cleanName.slice(0, 40);
+  return next;
+}
+
+function removeAccount(state, { accountId } = {}) {
+  const next = normalizeLedger(state);
+  if (next.accounts.length <= 1) {
+    const err = new Error('Debes mantener al menos una cuenta activa.');
+    err.code = 'LAST_ACCOUNT';
+    throw err;
+  }
+  const idx = next.accounts.findIndex(a => a.id === accountId);
+  if (idx === -1) {
+    const err = new Error(`La cuenta "${accountId}" no existe.`);
+    err.code = 'ACCOUNT_NOT_FOUND';
+    throw err;
+  }
+  if (round2(next.accounts[idx].balance) > 0) {
+    const err = new Error('Deja la cuenta en 0 antes de eliminarla.');
+    err.code = 'NON_ZERO_BALANCE';
+    throw err;
+  }
+  next.accounts.splice(idx, 1);
+  return next;
+}
+
+function addCategory(state, { name } = {}) {
+  const next = normalizeLedger(state);
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    const err = new Error('Debes indicar el nombre de la categoría.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  if (next.categories.some(c => c.toLowerCase() === cleanName.toLowerCase())) {
+    const err = new Error(`La categoría "${cleanName}" ya existe.`);
+    err.code = 'DUPLICATE_CATEGORY';
+    throw err;
+  }
+  next.categories.push(cleanName.slice(0, 36));
+  return next;
+}
+
+function renameCategory(state, { oldName, newName } = {}) {
+  const next = normalizeLedger(state);
+  const cleanOld = String(oldName || '').trim();
+  const cleanNew = String(newName || '').trim();
+  if (!cleanOld || !cleanNew) {
+    const err = new Error('Debes indicar la categoría actual y el nuevo nombre.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const idx = next.categories.findIndex(c => c === cleanOld);
+  if (idx === -1) {
+    const err = new Error('Categoría no encontrada.');
+    err.code = 'CATEGORY_NOT_FOUND';
+    throw err;
+  }
+  if (next.categories.some((c, i) => i !== idx && c.toLowerCase() === cleanNew.toLowerCase())) {
+    const err = new Error(`Ya existe una categoría llamada "${cleanNew}".`);
+    err.code = 'DUPLICATE_CATEGORY';
+    throw err;
+  }
+  next.categories[idx] = cleanNew.slice(0, 36);
+  return next;
+}
+
+function removeCategory(state, { name } = {}) {
+  const next = normalizeLedger(state);
+  if (next.categories.length <= 1) {
+    const err = new Error('Debes mantener al menos una categoría.');
+    err.code = 'LAST_CATEGORY';
+    throw err;
+  }
+  const idx = next.categories.findIndex(c => c === name);
+  if (idx === -1) {
+    const err = new Error('Categoría no encontrada.');
+    err.code = 'CATEGORY_NOT_FOUND';
+    throw err;
+  }
+  next.categories.splice(idx, 1);
+  return next;
+}
+
+function setPlanningConfig(state, { enabled, reserveLabel } = {}) {
+  const next = normalizeLedger(state);
+  if (enabled !== undefined) next.planningConfig.enabled = Boolean(enabled);
+  if (reserveLabel !== undefined) {
+    const clean = String(reserveLabel || '').trim();
+    if (clean) next.planningConfig.reserveLabel = clean.slice(0, 30);
+  }
+  return next;
+}
+
+function addPayScheduleItem(state, { label, expectedUsd, reserveUsd = 0 } = {}) {
+  const next = normalizeLedger(state);
+  const cleanLabel = String(label || '').trim();
+  if (!cleanLabel) {
+    const err = new Error('Debes indicar el nombre o fechas del cobro (ej. Quincena 15).');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const exp = assertPositiveAmount(expectedUsd, 'monto esperado');
+  const resVal = parseMoney(reserveUsd === '' || reserveUsd == null ? 0 : reserveUsd);
+  if (!Number.isFinite(resVal) || resVal < 0 || resVal > exp) {
+    const err = new Error('El monto a apartar debe ser entre 0 y el monto esperado.');
+    err.code = 'INVALID_AMOUNT';
+    throw err;
+  }
+  next.paySchedule.push({
+    id: createId('tramo'),
+    label: cleanLabel.slice(0, 40),
+    expectedUsd: exp,
+    houseContributionUsd: round2(resVal),
+    reserveUsd: round2(resVal)
+  });
+  return next;
+}
+
+function removePayScheduleItem(state, { scheduleId } = {}) {
+  const next = normalizeLedger(state);
+  next.paySchedule = next.paySchedule.filter(s => s.id !== scheduleId);
+  return next;
+}
+
+function setModulesConfig(state, { creditsEnabled, creditLabel, businessEnabled } = {}) {
+  const next = normalizeLedger(state);
+  if (creditsEnabled !== undefined) next.modulesConfig.creditsEnabled = Boolean(creditsEnabled);
+  if (businessEnabled !== undefined) next.modulesConfig.businessEnabled = Boolean(businessEnabled);
+  if (creditLabel !== undefined) {
+    const clean = String(creditLabel || '').trim();
+    if (clean) next.modulesConfig.creditLabel = clean.slice(0, 32);
+  }
+  return next;
+}
+
 /**
  * Establece o ajusta el saldo inicial de una cuenta (ej. al arrancar la app).
  */
@@ -468,7 +714,8 @@ function recordIncome(state, payload) {
   if (payScheduleId) {
     const schedule = next.paySchedule.find(s => s.id === payScheduleId);
     if (schedule) {
-      houseReservedAdded = Math.min(conv.amountUsd, schedule.houseContributionUsd);
+      const targetReserve = Number(schedule.reserveUsd !== undefined ? schedule.reserveUsd : schedule.houseContributionUsd) || 0;
+      houseReservedAdded = Math.min(conv.amountUsd, targetReserve);
       next.houseReservedUsd = round2(next.houseReservedUsd + houseReservedAdded);
     }
   }
@@ -547,7 +794,8 @@ function recordExpense(state, payload) {
   debitAccount(account, conv.amountAccount);
 
   let houseDeductedUsd = 0;
-  if (category === 'Casa' && next.houseReservedUsd > 0) {
+  const reserveLabel = (next.planningConfig && next.planningConfig.reserveLabel) || 'Casa';
+  if ((category === 'Casa' || category === reserveLabel) && next.houseReservedUsd > 0) {
     houseDeductedUsd = Math.min(next.houseReservedUsd, conv.amountUsd);
     next.houseReservedUsd = round2(Math.max(0, next.houseReservedUsd - houseDeductedUsd));
   }
@@ -686,6 +934,7 @@ function recordCasheaPurchase(state, payload) {
 
   next.casheaDebts.push({
     id: createId('cashea'),
+    provider: String(payload.provider || 'Cashea').trim() || 'Cashea',
     description: String(description).trim(),
     category,
     purchaseDate,
@@ -705,6 +954,7 @@ function recordCasheaPurchase(state, payload) {
 function addExistingCasheaDebt(state, payload) {
   const {
     description,
+    provider = 'Cashea',
     category = 'Cuotas Cashea',
     installments
   } = payload;
@@ -729,6 +979,7 @@ function addExistingCasheaDebt(state, payload) {
 
   next.casheaDebts.push({
     id: createId('cashea'),
+    provider: String(provider || 'Cashea').trim() || 'Cashea',
     description: String(description).trim(),
     category,
     purchaseDate: todayISO(),
@@ -792,11 +1043,11 @@ function filterNewCasheaDebts(state, debts) {
   return { addedDebts, skippedCount };
 }
 
-function payCasheaInstallment(state, { debtId, installmentId, accountId, rateType = 'bcv', date }) {
-  const next = cloneState(state);
+function payCasheaInstallment(state, { debtId, installmentId, accountId = null, markOnly = false, rateType = 'bcv', date }) {
+  const next = normalizeLedger(state);
   const debt = next.casheaDebts.find(d => d.id === debtId);
   if (!debt) {
-    const err = new Error('No se encontró esa compra de Cashea.');
+    const err = new Error('No se encontró esa compra o crédito.');
     err.code = 'DEBT_NOT_FOUND';
     throw err;
   }
@@ -806,6 +1057,14 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, rateTyp
     const err = new Error('La cuota indicada no existe o ya fue pagada.');
     err.code = 'INSTALLMENT_INVALID';
     throw err;
+  }
+
+  if (markOnly) {
+    installment.status = 'paid';
+    installment.paidAt = date || todayISO();
+    installment.markedOnly = true;
+    if (debt.installments.every(q => q.status === 'paid')) debt.status = 'paid';
+    return next;
   }
 
   const account = findAccount(next, accountId);
@@ -822,6 +1081,7 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, rateTyp
 
   installment.status = 'paid';
   installment.paidAt = date || todayISO();
+  installment.markedOnly = false;
 
   const allPaid = debt.installments.every(q => q.status === 'paid');
   if (allPaid) debt.status = 'paid';
@@ -839,7 +1099,7 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, rateTyp
     amountBs: conv.amountBs,
     ...buildTxRateSnapshot(conv),
     category: 'Cuotas Cashea',
-    description: `Cuota #${installment.number} Cashea: ${debt.description}`,
+    description: `Cuota #${installment.number} ${debt.provider || 'Cashea'}: ${debt.description}`,
     meta: {
       debtId: debt.id,
       installmentId: installment.id,
@@ -1218,6 +1478,7 @@ function getFinancialSummary(state, referenceDate = null) {
         casheaPendingUsd = round2(casheaPendingUsd + q.amountUsd);
         pendingInstallments.push({
           debtId: debt.id,
+          provider: debt.provider || 'Cashea',
           debtDescription: debt.description,
           installmentId: q.id,
           number: q.number,
@@ -1296,6 +1557,10 @@ function getFinancialSummary(state, referenceDate = null) {
     currentMonth,
     receivablesUsd,
     openLoans,
+    categories: cloneState(state.categories),
+    paySchedule: cloneState(state.paySchedule),
+    planningConfig: cloneState(state.planningConfig),
+    modulesConfig: cloneState(state.modulesConfig),
     businessConfig: cloneState(state.businessConfig),
     chpa: cloneState(state.chpa)
   };
@@ -1667,6 +1932,7 @@ function getDashboardCharts(state, referenceDate = null) {
 
 module.exports = {
   CATEGORIES,
+  STARTER_CATEGORIES,
   DEFAULT_PAY_SCHEDULE,
   round2,
   formatMoneyVE,
@@ -1676,6 +1942,16 @@ module.exports = {
   setBcvRate,
   setParallelRate,
   setBusinessConfig,
+  addAccount,
+  renameAccount,
+  removeAccount,
+  addCategory,
+  renameCategory,
+  removeCategory,
+  setPlanningConfig,
+  addPayScheduleItem,
+  removePayScheduleItem,
+  setModulesConfig,
   setAccountInitialBalance,
   reconcileAccount,
   deleteTransaction,

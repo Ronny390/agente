@@ -13,23 +13,28 @@ function buildDailyCheckInMessage(state, referenceDate) {
 
   const lines = [
     '👋 *Check-in Financiero*',
-    '¿Tuviste algún gasto hoy (ej. gasolina, comida) o pagaste alguna cuota?'
+    '¿Tuviste algún gasto hoy (ej. mercado, transporte) o pagaste alguna cuota?'
   ];
 
-  if (day >= 15 && day <= 17) {
-    lines.push('💰 Estás en ventana de cobro (15–17). ¿Ya cobraste? Si sí, regístralo para apartar los $50 de la casa.');
-  } else if (day >= 21 && day <= 24) {
-    lines.push('💰 Estás en ventana de cobro (21–24). ¿Ya cobraste? Recuerda apartar los $100 de la casa.');
-  } else if (day >= 30 || day <= 5) {
-    lines.push('💰 Estás en ventana de cobro (30–05). ¿Ya cobraste? Recuerda apartar los $75 de la casa.');
+  const planning = summary.planningConfig || { enabled: true, reserveLabel: 'Casa' };
+  if (planning.enabled) {
+    if (day >= 15 && day <= 17) {
+      lines.push(`💰 Estás en ventana de cobro (15–17). Si ya cobraste, regístralo para apartar ${planning.reserveLabel}.`);
+    } else if (day >= 21 && day <= 24) {
+      lines.push(`💰 Estás en ventana de cobro (21–24). Si ya cobraste, recuerda apartar para ${planning.reserveLabel}.`);
+    } else if (day >= 30 || day <= 5) {
+      lines.push(`💰 Estás en ventana de cobro (30–05). Si ya cobraste, recuerda apartar para ${planning.reserveLabel}.`);
+    }
   }
 
-  const upcoming = summary.pendingInstallments.slice(0, 3);
+  const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea' };
+  const upcoming = modules.creditsEnabled ? summary.pendingInstallments.slice(0, 3) : [];
   if (upcoming.length > 0) {
     lines.push('');
-    lines.push('⏳ *Próximas cuotas Cashea:*');
+    lines.push(`⏳ *Próximas cuotas (${modules.creditLabel}):*`);
     for (const q of upcoming) {
-      lines.push(`• ${q.dueDate}: ${q.debtDescription} (Cuota #${q.number}) → $${q.amountUsd}`);
+      const prov = q.provider ? `[${q.provider}] ` : '';
+      lines.push(`• ${q.dueDate}: ${prov}${q.debtDescription} (Cuota #${q.number}) → $${q.amountUsd}`);
     }
   }
 

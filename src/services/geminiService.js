@@ -76,12 +76,16 @@ function normalizeDateISO(raw) {
   return null;
 }
 
-function normalizeAccountId(raw) {
+function normalizeAccountId(raw, allowedAccounts = null) {
   if (!raw) return null;
   const key = String(raw)
     .toLowerCase()
     .trim()
     .replace(/\s+/g, '_');
+  if (Array.isArray(allowedAccounts)) {
+    const customMatch = allowedAccounts.find(a => a.id.toLowerCase() === key || a.name.toLowerCase() === String(raw).trim().toLowerCase());
+    if (customMatch) return customMatch.id;
+  }
   return ACCOUNT_MAP[key] || null;
 }
 
@@ -91,15 +95,17 @@ function normalizeCurrency(raw, accountId) {
     if (c === 'USD' || c === '$' || c === 'DOLARES' || c === 'DÓLARES') return 'USD';
     if (c === 'BS' || c === 'VES' || c === 'BOLIVARES' || c === 'BOLÍVARES') return 'Bs';
   }
-  if (accountId === 'efectivo_usd') return 'USD';
+  if (accountId === 'efectivo_usd' || accountId === 'binance_usd' || String(accountId || '').endsWith('_usd')) return 'USD';
   if (accountId) return 'Bs';
   return null;
 }
 
-function normalizeCategory(raw) {
-  if (!raw) return 'Personal / Salidas';
-  const found = CATEGORIES.find(c => c.toLowerCase() === String(raw).trim().toLowerCase());
-  return found || 'Personal / Salidas';
+function normalizeCategory(raw, allowedCategories = null) {
+  const list = Array.isArray(allowedCategories) && allowedCategories.length > 0 ? allowedCategories : CATEGORIES;
+  const fallback = list[0] || 'Personal / Salidas';
+  if (!raw) return list.includes('Personal / Salidas') ? 'Personal / Salidas' : fallback;
+  const found = list.find(c => c.toLowerCase() === String(raw).trim().toLowerCase());
+  return found || (list.includes('Personal / Salidas') ? 'Personal / Salidas' : fallback);
 }
 
 function extractJsonFromText(rawText) {
@@ -113,10 +119,13 @@ function extractJsonFromText(rawText) {
  * Valida y normaliza el borrador devuelto por Gemini.
  * Nunca calcula ni modifica saldos.
  */
-function normalizeGeminiDraft(raw) {
+function normalizeGeminiDraft(raw, userContext = null) {
   if (!raw || typeof raw !== 'object') {
     return { action: 'unknown', reply: 'No pude interpretar ese mensaje.' };
   }
+  const allowedAccounts = userContext && Array.isArray(userContext.accounts) ? userContext.accounts : null;
+  const allowedCategories = userContext && Array.isArray(userContext.categories) ? userContext.categories : null;
+  const bizName = (userContext && userContext.businessName) || 'Emprendimiento';
 
   const action = VALID_ACTIONS.has(raw.action) ? raw.action : 'unknown';
 
@@ -220,7 +229,7 @@ function normalizeGeminiDraft(raw) {
 
   if (action === 'batch') {
     const rawItems = Array.isArray(raw.items) ? raw.items : [];
-    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account);
+    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account, allowedAccounts);
     const fallbackDate = normalizeDateISO(raw.date);
     const items = [];
     for (const entry of rawItems) {
@@ -231,7 +240,7 @@ function normalizeGeminiDraft(raw) {
         currency: entry.currency || entry.inputCurrency || raw.currency || raw.inputCurrency,
         date: entry.date || fallbackDate
       };
-      const normItem = normalizeGeminiDraft(merged);
+      const normItem = normalizeGeminiDraft(merged, userContext);
       if (['expense', 'income', 'chpa_investment', 'loan'].includes(normItem.action)) {
         items.push(normItem);
       }
@@ -250,7 +259,7 @@ function normalizeGeminiDraft(raw) {
   }
 
   if (action === 'ambiguous_movement') {
-    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account);
+    const fallbackAcc = normalizeAccountId(raw.accountId || raw.account, allowedAccounts);
     const fallbackDate = normalizeDateISO(raw.date) || todayCaracasISO();
     const rawItems = Array.isArray(raw.items) && raw.items.length > 0
       ? raw.items
@@ -259,7 +268,7 @@ function normalizeGeminiDraft(raw) {
     for (const entry of rawItems) {
       const amt = parseMoney(entry && entry.amount);
       if (!Number.isFinite(amt) || amt <= 0) continue;
-      const acc = normalizeAccountId((entry && (entry.accountId || entry.account)) || fallbackAcc);
+      const acc = normalizeAccountId((entry && (entry.accountId || entry.account)) || fallbackAcc, allowedAccounts);
       items.push({
         amount: amt,
         inputCurrency: normalizeCurrency((entry && (entry.currency || entry.inputCurrency)) || raw.currency, acc),
@@ -279,7 +288,7 @@ function normalizeGeminiDraft(raw) {
     };
   }
 
-  const accountId = normalizeAccountId(raw.accountId || raw.account);
+  const accountId = normalizeAccountId(raw.accountId || raw.account, allowedAccounts);
   const amount = parseMoney(raw.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
     return {
@@ -307,14 +316,17 @@ function normalizeGeminiDraft(raw) {
       accountId,
       amount,
       inputCurrency: currency,
-      category: normalizeCategory(raw.category),
+      category: normalizeCategory(raw.category, allowedCategories),
       description,
       date
     };
   }
 
   if (action === 'income') {
-    const validSchedules = new Set(['tramo_15_17', 'tramo_21_24', 'tramo_30_05']);
+    const customScheduleIds = userContext && Array.isArray(userContext.paySchedule)
+      ? userContext.paySchedule.map(s => s.id)
+      : [];
+    const validSchedules = new Set(['tramo_15_17', 'tramo_21_24', 'tramo_30_05', ...customScheduleIds]);
     return {
       action: 'income',
       accountId,
@@ -334,7 +346,7 @@ function normalizeGeminiDraft(raw) {
       accountId,
       amount,
       inputCurrency: currency,
-      description: description === 'Movimiento' ? 'Inversión Cachapa' : description,
+      description: description === 'Movimiento' ? `Inversión ${bizName}` : description,
       stockUnitsAdded: Number.isFinite(units) && units > 0 ? Math.round(units) : 0,
       date
     };
@@ -362,28 +374,38 @@ function normalizeGeminiDraft(raw) {
   return { action: 'unknown', reply: 'No pude interpretar ese movimiento.' };
 }
 
-function buildSystemPrompt() {
+function buildSystemPrompt(userContext = null) {
   const today = todayCaracasISO();
+  const customAccounts = userContext && Array.isArray(userContext.accounts) && userContext.accounts.length > 0
+    ? userContext.accounts.map(a => `- "${a.id}": ${a.name} (${a.currency})`)
+    : [
+        '- "efectivo_usd": Efectivo en dólares / cash',
+        '- "bdv_bs": Banco de Venezuela / BDV / código 0102',
+        '- "banesco_bs": Banesco / código 0134',
+        '- "mercantil_bs": Mercantil / código 0105',
+        '- "binance_usd": Binance / USDT / cripto'
+      ];
+  const validCats = userContext && Array.isArray(userContext.categories) && userContext.categories.length > 0
+    ? userContext.categories
+    : CATEGORIES;
+  const bizName = (userContext && userContext.businessName) || 'Emprendimiento';
+
   return [
-    'Eres un extractor estructurado para un Asistente Financiero personal en Venezuela ($ USD y Bs VES).',
-    `Fecha actual en Venezuela: ${today} (YYYY-MM-DD).`,
+    'Eres un extractor estructurado para un Asistente Financiero personal bimoneda ($ USD y Bs VES).',
+    `Fecha actual: ${today} (YYYY-MM-DD).`,
     'REGLA ESTRICTA: Nunca calcules saldos, nunca inventes montos ni modifiques cuentas. Solo extrae la intención y los datos visibles en JSON.',
     '',
     'Cuentas válidas (accountId):',
-    '- "efectivo_usd": Efectivo en dólares / cash',
-    '- "bdv_bs": Banco de Venezuela / BDV / código 0102',
-    '- "banesco_bs": Banesco / código 0134',
-    '- "mercantil_bs": Mercantil / código 0105',
-    '- "binance_usd": Binance / USDT / cripto',
+    ...customAccounts,
     '- null: si el mensaje o imagen no deja claro qué cuenta/banco se usó',
     '',
-    `Categorías válidas para expense: ${CATEGORIES.join(', ')}`,
+    `Categorías válidas para expense: ${validCats.join(', ')}`,
     '',
     'Fechas:',
     '- Si el mensaje menciona una fecha ("ayer", "el 20/11") o la imagen muestra una fecha en la factura/comprobante, conviértela a formato YYYY-MM-DD en el campo "date". Si no hay fecha explícita, usa null.',
     '',
-    'Si recibes una foto/capture de Pago Móvil, historial bancario, Cashea o factura:',
-    '- Si la foto es de la app **Cashea** ("Tus pagos", lista de tiendas con "Cuota X de Y", fechas tipo "2 de diciembre" y montos en $): NUNCA devuelvas query; devuelve action: "add_cashea" con TODAS las tiendas/cuotas visibles en "debts": [{"description":"Vip Phone","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}, ...]. Convierte fechas sin año ("2 de diciembre") usando el año actual o siguiente según la fecha de hoy.',
+    'Si recibes una foto/capture de Pago Móvil, historial bancario, Cashea/Krece o factura:',
+    '- Si la foto es de la app **Cashea** o **Krece** ("Tus pagos", lista de tiendas con "Cuota X de Y", fechas tipo "2 de diciembre" y montos en $): NUNCA devuelvas query; devuelve action: "add_cashea" con TODAS las tiendas/cuotas visibles en "debts": [{"description":"Tienda","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}, ...]. Convierte fechas sin año ("2 de diciembre") usando el año actual o siguiente según la fecha de hoy.',
     '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / débito / factura de compra -> action: "expense".',
     '- Si dice Pago Móvil recibido / transferencia recibida / abono / Pago de nómina / crédito / monto en verde (+) -> action: "income".',
     '- Si la imagen o el mensaje tiene VARIOS movimientos o varios montos (ej. 3 líneas de "Pago de nómina" o varios montos listados): usa action: "batch" con "items": [ ... ] incluyendo TODOS los movimientos válidos.',
@@ -392,16 +414,16 @@ function buildSystemPrompt() {
     '- Si en la imagen no está claro cuál de tus bancos propios se usó, pon accountId: null para que el usuario elija con botones.',
     '',
     'Devuelve ÚNICAMENTE un JSON válido con uno de estos formatos:',
-    `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Almuerzo","date":"${today}"}`,
+    `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Compra supermercado","date":"${today}"}`,
     `2) Ingreso: {"action":"income","amount":150,"currency":"USD","accountId":"bdv_bs","description":"Pago quincena","isChpaReturn":false,"payScheduleId":null,"date":"${today}"}`,
-    '   (si menciona cobro del trabajo/sueldo/quincena y menciona tramo o fecha de cobro, usa payScheduleId: "tramo_15_17" (días 15-17), "tramo_21_24" (días 21-24), "tramo_30_05" (días 30-05) o null; si menciona venta de cachapas, pon isChpaReturn:true)',
+    `   (si menciona venta o retorno de su negocio "${bizName}", pon isChpaReturn:true)`,
     `3) Varios movimientos a la vez: {"action":"batch","accountId":"bdv_bs","date":"${today}","items":[{"action":"income","amount":34046.47,"currency":"Bs","description":"Pago de nómina"},{"action":"income","amount":59.61,"currency":"Bs","description":"Pago de nómina"}]}`,
     `4) Monto(s) sin aclarar si entró o salió: {"action":"ambiguous_movement","accountId":"bdv_bs","date":"${today}","items":[{"amount":27173.23,"currency":"Bs","description":"Banco de Venezuela"}]}`,
-    `5) Inversión Cachapa: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Saco de jojoto","stockUnitsAdded":0,"date":"${today}"}`,
-    `6) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Carlos","note":"Pasaje","date":"${today}"}`,
-    '7) Nueva Meta de ahorro: {"action":"add_goal","name":"Meta 10 mil dólares","targetUsd":10000,"deadline":"2031-11-27"}',
-    '8) Nuevo Gasto Fijo Mensual (internet, comida mamá, alquiler, suscripción fija): {"action":"add_fixed_expense","description":"Comida mamá","amountUsd":100,"category":"Casa","dueDay":1}',
-    '9) Cuotas de Cashea (capture "Tus pagos" o texto con deudas Cashea): {"action":"add_cashea","debts":[{"description":"Vip Phone","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}]}',
+    `5) Inversión en ${bizName}: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Compra mercancía o insumos","stockUnitsAdded":0,"date":"${today}"}`,
+    `6) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Nombre","note":"Motivo","date":"${today}"}`,
+    '7) Nueva Meta de ahorro: {"action":"add_goal","name":"Fondo de emergencia","targetUsd":1000,"deadline":"2027-12-31"}',
+    '8) Nuevo Gasto Fijo Mensual (internet, alquiler, servicios, suscripción fija): {"action":"add_fixed_expense","description":"Servicio internet","amountUsd":38,"category":"Casa","dueDay":1}',
+    '9) Cuotas de Cashea / Krece: {"action":"add_cashea","debts":[{"description":"Tienda","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}]}',
     '10) Tasa BCV: {"action":"set_bcv_rate","rate":926.36}',
     '10) Fijar saldo inicial/real de cuenta: {"action":"set_balance","accountId":"bdv_bs","amount":5000,"currency":"Bs"}',
     '11) Consulta rápida de saldos/estado: {"action":"query","queryType":"saldo"} (queryType: saldo | cashea | cachapa | prestamos | ayuda | dashboard)',
@@ -497,7 +519,7 @@ async function callWithModelFallback({ apiKey, model, systemPrompt, parts, respo
   throw lastError;
 }
 
-async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType }) {
+async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType, userContext = null }) {
   if (!apiKey) {
     throw new Error('Falta GEMINI_API_KEY en la configuración.');
   }
@@ -522,9 +544,15 @@ async function interpretMessage({ apiKey, model, text, imageBuffer, mimeType }) 
     return { action: 'unknown', reply: 'Envía un texto o una foto para analizar.' };
   }
 
-  const rawText = await callWithModelFallback({ apiKey, model, parts, responseMimeType: 'application/json' });
+  const rawText = await callWithModelFallback({
+    apiKey,
+    model,
+    systemPrompt: buildSystemPrompt(userContext),
+    parts,
+    responseMimeType: 'application/json'
+  });
   const parsedJson = extractJsonFromText(rawText);
-  return normalizeGeminiDraft(parsedJson);
+  return normalizeGeminiDraft(parsedJson, userContext);
 }
 
 async function askFinancialAdvisor({ apiKey, model, question, summary, projection }) {
