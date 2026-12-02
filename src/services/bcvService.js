@@ -1,12 +1,9 @@
 const https = require('https');
 
 /**
- * Consulta la tasa oficial del BCV usando API gratuita pública (ve.dolarapi.com).
- * Si la red está bloqueada o falla, devuelve un fallo controlado sin romper la app.
+ * Consulta una tasa en ve.dolarapi.com con timeout corto y manejo seguro de errores.
  */
-function fetchBcvRate(timeoutMs = 3500) {
-  const url = 'https://ve.dolarapi.com/v1/dolares/oficial';
-
+function fetchDolarApiRate(url, sourceName, timeoutMs = 3500) {
   return new Promise((resolve) => {
     const req = https.get(url, { timeout: timeoutMs }, (res) => {
       if (res.statusCode !== 200) {
@@ -29,7 +26,7 @@ function fetchBcvRate(timeoutMs = 3500) {
           return resolve({
             ok: true,
             rate: Math.round((rate + Number.EPSILON) * 100) / 100,
-            source: 've.dolarapi.com',
+            source: sourceName,
             updatedAt: parsed.fechaActualizacion || new Date().toISOString()
           });
         } catch (err) {
@@ -40,7 +37,7 @@ function fetchBcvRate(timeoutMs = 3500) {
 
     req.on('timeout', () => {
       req.destroy();
-      resolve({ ok: false, error: 'Tiempo de espera agotado consultando API BCV' });
+      resolve({ ok: false, error: `Tiempo de espera agotado consultando ${sourceName}` });
     });
 
     req.on('error', (err) => {
@@ -49,4 +46,24 @@ function fetchBcvRate(timeoutMs = 3500) {
   });
 }
 
-module.exports = { fetchBcvRate };
+function fetchBcvRate(timeoutMs = 3500) {
+  return fetchDolarApiRate('https://ve.dolarapi.com/v1/dolares/oficial', 've.dolarapi.com', timeoutMs);
+}
+
+function fetchParallelRate(timeoutMs = 3500) {
+  return fetchDolarApiRate('https://ve.dolarapi.com/v1/dolares/paralelo', 've.dolarapi.com/paralelo', timeoutMs);
+}
+
+async function fetchExchangeRates(timeoutMs = 3500) {
+  const [bcv, parallel] = await Promise.all([
+    fetchBcvRate(timeoutMs),
+    fetchParallelRate(timeoutMs)
+  ]);
+  return { bcv, parallel };
+}
+
+module.exports = {
+  fetchBcvRate,
+  fetchParallelRate,
+  fetchExchangeRates
+};

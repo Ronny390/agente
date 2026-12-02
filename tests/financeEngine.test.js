@@ -277,8 +277,13 @@ test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () =
   res = handleBotCommand(state, 'cuanto tengo');
   assert.ok(res.reply.includes('Disponible libre real'));
 
-  res = handleBotCommand(state, 'como va cachapa');
+  res = handleBotCommand(state, 'como va el negocio');
+  assert.ok(res.reply.includes('Emprendimiento'));
+
+  const customState = engine.setBusinessConfig(state, { name: 'Cachapa', unitLabel: 'potes' });
+  res = handleBotCommand(customState, 'como va cachapa');
   assert.ok(res.reply.includes('Cachapa'));
+  assert.ok(res.reply.includes('potes'));
 
   res = handleBotCommand(state, '/start');
   assert.ok(res.reply.includes('Asistente Financiero'));
@@ -395,4 +400,143 @@ test('Anular pago de cuota Cashea (con meta y legado sin meta) devuelve saldo y 
   assert.strictEqual(engine.getFinancialSummary(reverted2).pendingInstallments.length, 1);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/15).`);
+test('Tasa paralela opcional guarda foto historica, permite operar en paralelo y calcula resumen', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 10000 });
+
+  // Si parallelRate es 0, rechaza operar con rateType: 'parallel'
+  assert.throws(
+    () => engine.recordExpense(state, {
+      accountId: 'bdv_bs',
+      amount: 10,
+      inputCurrency: 'USD',
+      rateType: 'parallel',
+      category: 'Comida',
+      description: 'Almuerzo'
+    }),
+    (err) => err.code === 'INVALID_PARALLEL_RATE'
+  );
+
+  state = engine.setParallelRate(state, 62.5, 'manual');
+  // Gasto en BCV guarda foto tanto de BCV como de equivalente paralelo
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 50,
+    inputCurrency: 'USD',
+    rateType: 'bcv',
+    category: 'Casa',
+    description: 'Mercado BCV',
+    date: '2026-12-01'
+  });
+  const txBcv = state.transactions[0];
+  assert.strictEqual(txBcv.amountBs, 2500);
+  assert.strictEqual(txBcv.amountUsd, 50);
+  assert.strictEqual(txBcv.parallelRateUsed, 62.5);
+  assert.strictEqual(txBcv.amountUsdParallel, 40);
+  assert.strictEqual(txBcv.rateTypeUsed, 'bcv');
+
+  // Gasto explícito a tasa paralela descuenta Bs al paralelo
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 20,
+    inputCurrency: 'USD',
+    rateType: 'parallel',
+    category: 'Moto / Gasolina',
+    description: 'Repuesto paralelo',
+    date: '2026-12-02'
+  });
+  const txPar = state.transactions[0];
+  assert.strictEqual(txPar.amountBs, 1250);
+  assert.strictEqual(txPar.amountUsdParallel, 20);
+  assert.strictEqual(txPar.rateTypeUsed, 'parallel');
+
+  const summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.parallelRate, 62.5);
+  assert.strictEqual(summary.totalBs, 6250);
+  assert.strictEqual(summary.totalLiquidUsdEquivalent, 125);
+  assert.strictEqual(summary.totalLiquidUsdParallelEquivalent, 100);
+
+  // Desactivar paralelo con 0
+  state = engine.setParallelRate(state, 0);
+  assert.strictEqual(state.parallelRate, 0);
+});
+
+test('getDashboardCharts calcula gastos diarios, categorias y comparativa mensual', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 500 });
+
+  state = engine.recordIncome(state, {
+    accountId: 'efectivo_usd',
+    amount: 300,
+    inputCurrency: 'USD',
+    description: 'Cobro nov',
+    date: '2026-11-15'
+  });
+  state = engine.recordExpense(state, {
+    accountId: 'efectivo_usd',
+    amount: 100,
+    inputCurrency: 'USD',
+    category: 'Casa',
+    description: 'Mercado nov',
+    date: '2026-11-20'
+  });
+
+  state = engine.recordIncome(state, {
+    accountId: 'efectivo_usd',
+    amount: 400,
+    inputCurrency: 'USD',
+    description: 'Cobro dic',
+    date: '2026-12-01'
+  });
+  state = engine.recordExpense(state, {
+    accountId: 'efectivo_usd',
+    amount: 60,
+    inputCurrency: 'USD',
+    category: 'Comida',
+    description: 'Compra comida',
+    date: '2026-12-01'
+  });
+  state = engine.recordExpense(state, {
+    accountId: 'efectivo_usd',
+    amount: 40,
+    inputCurrency: 'USD',
+    category: 'Moto / Gasolina',
+    description: 'Caucho',
+    date: '2026-12-02'
+  });
+
+  const charts = engine.getDashboardCharts(state, '2026-12-02');
+  assert.strictEqual(charts.currentMonth, '2026-12');
+  assert.strictEqual(charts.totalMonthExpenseUsd, 100);
+  assert.strictEqual(charts.weekStartDate, '2026-11-30');
+  assert.strictEqual(charts.weekEndDate, '2026-12-06');
+  assert.strictEqual(charts.weeklyExpenses.length, 7);
+  assert.strictEqual(charts.weeklyExpenses[1].dayLabel, 'Mar');
+  assert.strictEqual(charts.weeklyExpenses[1].amountUsd, 60);
+  assert.strictEqual(charts.weeklyExpenses[2].dayLabel, 'Mié');
+  assert.strictEqual(charts.weeklyExpenses[2].amountUsd, 40);
+  assert.strictEqual(charts.weeklyTotalExpenseUsd, 100);
+  assert.strictEqual(charts.weeklyTotalIncomeUsd, 400);
+  assert.strictEqual(charts.weeklyTxCount, 3);
+  assert.strictEqual(charts.dailyExpenses.length, 2);
+  assert.strictEqual(charts.dailyExpenses[0].day, 1);
+  assert.strictEqual(charts.dailyExpenses[0].amountUsd, 60);
+  assert.strictEqual(charts.dailyExpenses[1].day, 2);
+  assert.strictEqual(charts.dailyExpenses[1].amountUsd, 40);
+
+  assert.strictEqual(charts.categoryBreakdown.length, 2);
+  assert.strictEqual(charts.categoryBreakdown[0].category, 'Comida');
+  assert.strictEqual(charts.categoryBreakdown[0].percentage, 60);
+  assert.strictEqual(charts.categoryBreakdown[1].category, 'Moto / Gasolina');
+  assert.strictEqual(charts.categoryBreakdown[1].percentage, 40);
+
+  assert.strictEqual(charts.monthlyComparison.length, 6);
+  const nov = charts.monthlyComparison.find(m => m.month === '2026-11');
+  const dic = charts.monthlyComparison.find(m => m.month === '2026-12');
+  assert.strictEqual(nov.incomeUsd, 300);
+  assert.strictEqual(nov.expenseUsd, 100);
+  assert.strictEqual(dic.incomeUsd, 400);
+  assert.strictEqual(dic.expenseUsd, 100);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/17).`);

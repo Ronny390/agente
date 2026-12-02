@@ -60,10 +60,27 @@ async function run() {
     assert.ok(htmlRes.raw.includes('Asistente Financiero Personal'));
     assert.ok(htmlRes.raw.includes('openCasheaPayModal'));
     assert.ok(htmlRes.raw.includes("'cashea_payment'"));
+    assert.ok(htmlRes.raw.includes('Gráficos (Semana, Mes y Categorías)'));
+    assert.ok(htmlRes.raw.includes('Esta semana (Lun–Dom)'));
+
+    const bizRes = await invoke(handler, 'POST', '/api/business/config', {
+      name: 'Tienda Demo',
+      unitLabel: 'piezas'
+    });
+    assert.strictEqual(bizRes.status, 200);
+    const bizPayload = JSON.parse(bizRes.raw);
+    assert.strictEqual(bizPayload.summary.businessConfig.name, 'Tienda Demo');
+    assert.strictEqual(bizPayload.summary.businessConfig.unitLabel, 'piezas');
 
     const bcvRes = await invoke(handler, 'POST', '/api/bcv', { rate: 50 });
     assert.strictEqual(bcvRes.status, 200);
     assert.strictEqual(JSON.parse(bcvRes.raw).summary.bcvRate, 50);
+
+    const parRes = await invoke(handler, 'POST', '/api/parallel', { rate: 62.5 });
+    assert.strictEqual(parRes.status, 200);
+    const parPayload = JSON.parse(parRes.raw);
+    assert.strictEqual(parPayload.summary.parallelRate, 62.5);
+    assert.ok(parPayload.charts && Array.isArray(parPayload.charts.monthlyComparison));
 
     const balRes = await invoke(handler, 'POST', '/api/accounts/balance', {
       accountId: 'bdv_bs',

@@ -1,7 +1,7 @@
 const engine = require('../src/core/financeEngine');
 const { loadEnvFile } = require('../src/config/env');
 const repo = require('../src/storage/ledgerRepository');
-const { fetchBcvRate } = require('../src/services/bcvService');
+const { fetchBcvRate, fetchParallelRate } = require('../src/services/bcvService');
 const { buildDailyCheckInMessage, sendTelegramMessage } = require('../src/bot/telegramScaffold');
 const { appendSecurityLog } = require('../src/security/securityStore');
 
@@ -42,14 +42,26 @@ async function cronHandler(req, res, customDeps = {}) {
   const deps = {
     storage: customDeps.storage || repo,
     fetchBcvRate: customDeps.fetchBcvRate || fetchBcvRate,
+    fetchParallelRate: customDeps.fetchParallelRate || fetchParallelRate,
     sendTelegramMessage: customDeps.sendTelegramMessage || sendTelegramMessage
   };
 
   try {
     let state = await deps.storage.loadLedgerAsync();
+    let changed = false;
     const bcv = await deps.fetchBcvRate();
     if (bcv && bcv.ok) {
       state = engine.setBcvRate(state, bcv.rate, bcv.source);
+      changed = true;
+    }
+    if (Number(state.parallelRate) > 0 && deps.fetchParallelRate) {
+      const par = await deps.fetchParallelRate();
+      if (par && par.ok) {
+        state = engine.setParallelRate(state, par.rate, par.source);
+        changed = true;
+      }
+    }
+    if (changed) {
       await deps.storage.saveLedgerAsync(state);
     }
 

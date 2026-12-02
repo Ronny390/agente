@@ -214,6 +214,62 @@
       gap: 8px;
       margin-bottom: 10px;
     }
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 720px) {
+      .charts-grid { grid-template-columns: 1fr; }
+    }
+    .chart-box {
+      background: #0a101d;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .chart-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin: 0 0 8px 0;
+      color: var(--text);
+    }
+    .svg-chart {
+      width: 100%;
+      height: 165px;
+      display: block;
+    }
+    .cat-row { margin-bottom: 8px; }
+    .cat-row:last-child { margin-bottom: 0; }
+    .cat-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      margin-bottom: 3px;
+      gap: 8px;
+    }
+    .cat-bar-track {
+      height: 7px;
+      background: var(--surface);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .cat-bar-fill { height: 100%; border-radius: 999px; }
+    .chart-legend {
+      display: flex;
+      gap: 12px;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 4px;
+    }
   </style>
 </head>
 <body>
@@ -246,17 +302,21 @@
       <div>
         <h1>Asistente Financiero Personal ($ / Bs)</h1>
         <div class="subtitle">
-          Cuentas reales, Cashea, préstamos, metas y capital Cachapa · <span id="todayDisplay">Hoy: --</span>
+          Cuentas reales, Cashea, préstamos, metas y <span id="headerBizName">Emprendimiento</span> · <span id="todayDisplay">Hoy: --</span>
         </div>
       </div>
       <div class="bcv-box">
         <div>
           <div>Tasa BCV: <strong id="bcvDisplay">Sin definir</strong></div>
           <div id="bcvDateDisplay" class="subtitle" style="font-size:0.74rem;">Sin sincronizar</div>
+          <div style="font-size:0.78rem; margin-top:2px;">Paralelo (opc.): <strong id="parallelDisplay">Desactivada</strong></div>
         </div>
-        <input id="bcvInput" type="text" inputmode="decimal" placeholder="Ej. 926,36" style="width: 105px;" />
+        <input id="bcvInput" type="text" inputmode="decimal" placeholder="BCV ej. 926,36" style="width: 105px;" />
         <button onclick="saveBcvManual()">Guardar</button>
         <button class="secondary" onclick="syncBcvApi()">API BCV</button>
+        <input id="parallelInput" type="text" inputmode="decimal" placeholder="Paralelo (0=off)" style="width: 112px;" />
+        <button class="secondary" onclick="saveParallelManual()">Paralelo</button>
+        <button class="secondary" onclick="syncParallelApi()" title="Consultar paralelo">API Par.</button>
         <button class="secondary" onclick="downloadBackup()" title="Descargar respaldo JSON">⬇️</button>
         <button id="lockBtn" class="secondary" style="display:none;" onclick="lockDashboard()" title="Bloquear con PIN">🔒</button>
       </div>
@@ -286,9 +346,9 @@
         <div id="kpiCommittedSub" class="kpi-sub">Reservado fuera de gastos libres</div>
       </div>
       <div class="card">
-        <div class="kpi-label">Por Cobrar &amp; Cachapa</div>
+        <div class="kpi-label" id="kpiBizLabel">Por Cobrar &amp; Emprendimiento</div>
         <div id="kpiReceivables" class="kpi-val">$0.00</div>
-        <div id="kpiChpaSub" class="kpi-sub">Capital Cachapa: $0.00 · Stock: 0</div>
+        <div id="kpiChpaSub" class="kpi-sub">Capital: $0.00 · Stock: 0</div>
       </div>
     </section>
 
@@ -313,7 +373,7 @@
           <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
           <button class="tab-btn" onclick="showTab('cashea', this)">Cashea</button>
           <button class="tab-btn" onclick="showTab('planned', this)">Pendiente</button>
-          <button class="tab-btn" onclick="showTab('chpa', this)">Cachapa</button>
+          <button class="tab-btn" id="tabBtnBusiness" onclick="showTab('chpa', this)">Emprendimiento</button>
           <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
           <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
           <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
@@ -349,6 +409,13 @@
             <div>
               <label>Descripción</label>
               <input id="expDesc" type="text" placeholder="Ej. Gasolina 7L, Caucho nuevo moto..." />
+            </div>
+            <div id="expRateWrap" style="display:none;">
+              <label>Tasa a aplicar</label>
+              <select id="expRateType" onchange="updateConversionPreview()">
+                <option value="bcv">BCV (oficial)</option>
+                <option value="parallel">Paralela</option>
+              </select>
             </div>
             <div class="full" id="expPreview" style="font-size:0.8rem; color:var(--muted);"></div>
             <div class="full">
@@ -391,8 +458,15 @@
               <label>Descripción</label>
               <input id="incDesc" type="text" placeholder="Ej. Cobro quincena / Venta cachapas" />
             </div>
+            <div id="incRateWrap" style="display:none;">
+              <label>Tasa a aplicar</label>
+              <select id="incRateType">
+                <option value="bcv">BCV (oficial)</option>
+                <option value="parallel">Paralela</option>
+              </select>
+            </div>
             <div class="full">
-              <label><input id="incIsChpa" type="checkbox" style="width:auto;" /> Es retorno de Cachapa (descuenta capital pendiente antes de contar ganancia)</label>
+              <label><input id="incIsChpa" type="checkbox" style="width:auto;" /> <span id="incIsChpaLabel">Es retorno de Emprendimiento (descuenta capital pendiente antes de contar ganancia)</span></label>
             </div>
             <div class="full">
               <button onclick="submitIncome()">Registrar Ingreso</button>
@@ -474,7 +548,7 @@
               <input id="chpaAmount" type="text" inputmode="decimal" placeholder="25" />
             </div>
             <div>
-              <label>Stock agregado (potes)</label>
+              <label id="chpaStockLabel">Stock agregado (unidades)</label>
               <input id="chpaStock" type="number" value="0" />
             </div>
             <div>
@@ -482,11 +556,19 @@
               <input id="chpaDate" type="date" />
             </div>
             <div>
-              <label>Descripción insumo</label>
-              <input id="chpaDesc" type="text" placeholder="Ej. Saco de jojoto" />
+              <label>Descripción insumo / compra</label>
+              <input id="chpaDesc" type="text" placeholder="Ej. Compra de mercancía / insumos" />
             </div>
             <div class="full">
-              <button onclick="submitChpa()">Registrar Capital en Cachapa</button>
+              <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Capital en Emprendimiento</button>
+            </div>
+            <div class="full" style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
+              <label>Personalizar nombre de tu negocio (opcional)</label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input id="bizNameInput" type="text" placeholder="Ej. Cachapa, Tienda, Barbería" style="flex:1 1 150px;" />
+                <input id="bizUnitInput" type="text" placeholder="Unidad (ej. potes, piezas)" style="flex:1 1 130px;" />
+                <button type="button" class="secondary" onclick="saveBusinessConfig()">Guardar nombre</button>
+              </div>
             </div>
           </div>
         </div>
@@ -610,6 +692,31 @@
       <div id="projectionGrid" class="kpis" style="margin-bottom:0;"></div>
     </div>
 
+    <div class="card" style="margin-bottom:18px;">
+      <div class="tx-toolbar" style="margin-bottom:10px;">
+        <h3 style="margin:0;">Gráficos (Semana, Mes y Categorías)</h3>
+        <span id="chartsMonthLabel" class="subtitle"></span>
+      </div>
+      <div class="charts-grid">
+        <div class="chart-box">
+          <h4 class="chart-title">Esta semana (Lun–Dom)</h4>
+          <div id="chartWeeklyExpenses"></div>
+        </div>
+        <div class="chart-box">
+          <h4 class="chart-title">Gasto por día (mes actual)</h4>
+          <div id="chartDailyExpenses"></div>
+        </div>
+        <div class="chart-box">
+          <h4 class="chart-title">Distribución por categoría</h4>
+          <div id="chartCategories"></div>
+        </div>
+        <div class="chart-box">
+          <h4 class="chart-title">Ingresos vs Gastos (6 meses)</h4>
+          <div id="chartMonthly"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid-2">
       <div class="card">
         <h3 style="margin-top:0;">Cuotas Cashea Pendientes</h3>
@@ -628,7 +735,7 @@
               <option value="all">Todos</option>
               <option value="income">Ingresos</option>
               <option value="expense">Gastos</option>
-              <option value="chpa">Cachapa</option>
+              <option value="chpa" id="txFilterBizOpt">Emprendimiento</option>
               <option value="loan">Préstamos</option>
             </select>
             <input id="txFilterText" type="text" placeholder="Buscar o fecha..." oninput="renderTransactionsOnly()" style="width:145px;" />
@@ -644,7 +751,7 @@
     const PIN_STORAGE_KEY = 'fin_dashboard_pin';
     const CATEGORIES = [
       'Casa', 'Moto / Gasolina', 'Comida', 'Otros / Antojos', 'Personal / Salidas',
-      'Cuotas Cashea', 'Capital Cachapa', 'Préstamos dados',
+      'Cuotas Cashea', 'Capital Emprendimiento', 'Préstamos dados',
       'Salud / Imprevistos', 'Suscripciones / Cloud'
     ];
     const numFmt = new Intl.NumberFormat('es-VE', {
@@ -874,7 +981,13 @@
 
     function updateConversionPreview() {
       if (!currentData) return;
-      const rate = currentData.summary.bcvRate;
+      const bcvRate = currentData.summary.bcvRate || 0;
+      const parallelRate = currentData.summary.parallelRate || 0;
+      const rateTypeEl = document.getElementById('expRateType');
+      const rateType = (rateTypeEl && parallelRate > 0) ? rateTypeEl.value : 'bcv';
+      const activeRate = rateType === 'parallel' ? parallelRate : bcvRate;
+      const rateLabel = rateType === 'parallel' ? 'Paralela' : 'BCV';
+
       const amount = parseMoneyInput(document.getElementById('expAmount').value);
       const currency = document.getElementById('expCurrency').value;
       const accId = document.getElementById('expAccount').value;
@@ -882,13 +995,17 @@
       const el = document.getElementById('expPreview');
       if (!amount || amount <= 0 || !acc) { el.textContent = ''; return; }
       if (currency === 'USD' && acc.currency === 'Bs') {
-        el.textContent = rate > 0
-          ? `Al cambio BCV (${fmtNum(rate)}): se descontarán ${fmtNum(amount * rate)} Bs de ${acc.name}.`
-          : 'Define la tasa BCV primero para convertir $ a Bs.';
+        if (activeRate <= 0) {
+          el.textContent = `Define la tasa ${rateLabel} primero para convertir $ a Bs.`;
+          return;
+        }
+        const bsOut = amount * activeRate;
+        const parInfo = parallelRate > 0 && rateType === 'bcv' ? ` (≈ $${fmtNum(bsOut / parallelRate)} paral.)` : '';
+        el.textContent = `Al cambio ${rateLabel} (${fmtNum(activeRate)}): se descontarán ${fmtNum(bsOut)} Bs de ${acc.name}${parInfo}.`;
       } else if (currency === 'Bs' && acc.currency === 'USD') {
-        el.textContent = rate > 0
-          ? `Al cambio BCV (${fmtNum(rate)}): equivale a $${fmtNum(amount / rate)} de ${acc.name}.`
-          : 'Define la tasa BCV primero para convertir Bs a $.';
+        el.textContent = activeRate > 0
+          ? `Al cambio ${rateLabel} (${fmtNum(activeRate)}): equivale a $${fmtNum(amount / activeRate)} de ${acc.name}.`
+          : `Define la tasa ${rateLabel} primero para convertir Bs a $.`;
       } else {
         el.textContent = `Pago directo: ${fmtNum(amount)} ${acc.currency} en ${acc.name}.`;
       }
@@ -934,13 +1051,16 @@
         : `<table><tr><th>Fecha</th><th>Descripción</th><th>Cuenta</th><th>Monto</th><th></th></tr>${
             filtered.slice(0, 50).map(t => {
               const timeStr = formatTimeVE(t.createdAt);
+              const parHint = t.amountUsdParallel > 0 && t.currency === 'Bs'
+                ? ` · $${fmtNum(t.amountUsd)} BCV / $${fmtNum(t.amountUsdParallel)} Par.`
+                : '';
               return `
                 <tr>
                   <td>
                     <div>${formatDateVE(t.date)}</div>
                     ${timeStr ? `<div class="subtitle" style="font-size:0.74rem;">${escHtml(timeStr)}</div>` : ''}
                   </td>
-                  <td>${escHtml(t.description)}<div class="subtitle">${escHtml(t.category)}</div></td>
+                  <td>${escHtml(t.description)}<div class="subtitle">${escHtml(t.category)}${escHtml(parHint)}</div></td>
                   <td>${escHtml(t.accountName)}</td>
                   <td class="${t.amountAccount >= 0 ? 'ok' : 'bad'}">${t.amountAccount >= 0 ? '+' : ''}${fmtNum(t.amountAccount)} ${escHtml(t.currency)}</td>
                   <td>${reversible.has(t.type) ? `<button class="small secondary" title="Anular y revertir saldo" onclick="deleteTx('${escHtml(t.id)}')">✕</button>` : ''}</td>
@@ -959,13 +1079,27 @@
       document.getElementById('bcvDateDisplay').textContent = summary.bcvUpdatedAt
         ? `Actualizada: ${formatDateTimeVE(summary.bcvUpdatedAt)}`
         : 'Sin fecha de actualización';
+      document.getElementById('parallelDisplay').textContent = summary.parallelRate > 0
+        ? `${fmtNum(summary.parallelRate)} Bs/$`
+        : 'Desactivada';
+
+      const showRateSel = summary.parallelRate > 0 ? 'block' : 'none';
+      document.getElementById('expRateWrap').style.display = showRateSel;
+      document.getElementById('incRateWrap').style.display = showRateSel;
+      if (summary.parallelRate <= 0) {
+        document.getElementById('expRateType').value = 'bcv';
+        document.getElementById('incRateType').value = 'bcv';
+      }
 
       const freeEl = document.getElementById('kpiRealFree');
       freeEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
       freeEl.className = 'kpi-val ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd === 0 ? 'warn' : 'bad'));
 
       document.getElementById('kpiLiquid').textContent = `$${fmtNum(summary.totalLiquidUsdEquivalent)}`;
-      document.getElementById('kpiLiquidSub').textContent = `$${fmtNum(summary.totalUsdCash)} efectivo · ${fmtNum(summary.totalBs)} Bs`;
+      const parLiq = summary.parallelRate > 0 && summary.totalLiquidUsdParallelEquivalent > 0
+        ? ` · ~$${fmtNum(summary.totalLiquidUsdParallelEquivalent)} paral.`
+        : '';
+      document.getElementById('kpiLiquidSub').textContent = `$${fmtNum(summary.totalUsdCash)} efectivo · ${fmtNum(summary.totalBs)} Bs${parLiq}`;
 
       document.getElementById('kpiCashea').textContent = `$${fmtNum(summary.casheaPendingUsd)}`;
       document.getElementById('kpiCasheaSub').textContent = `${summary.pendingInstallments.length} cuota(s) · ${fmtNum(summary.casheaPendingBs)} Bs`;
@@ -974,12 +1108,29 @@
       document.getElementById('kpiCommittedSub').textContent = `Plan: $${fmtNum(summary.plannedPendingUsd)} · Casa: $${fmtNum(summary.houseReservedUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`;
 
       document.getElementById('kpiReceivables').textContent = `$${fmtNum(summary.receivablesUsd)}`;
-      document.getElementById('kpiChpaSub').textContent = `Capital Cachapa: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Ganancia: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits}`;
+      const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
+      document.getElementById('headerBizName').textContent = biz.name;
+      document.getElementById('kpiBizLabel').textContent = `Por Cobrar & ${biz.name}`;
+      document.getElementById('tabBtnBusiness').textContent = biz.name;
+      document.getElementById('incIsChpaLabel').textContent = `Es retorno de ${biz.name} (descuenta capital pendiente antes de contar ganancia)`;
+      document.getElementById('chpaStockLabel').textContent = `Stock agregado (${biz.unitLabel})`;
+      document.getElementById('chpaSubmitBtn').textContent = `Registrar Capital en ${biz.name}`;
+      document.getElementById('txFilterBizOpt').textContent = biz.name;
+      if (document.activeElement !== document.getElementById('bizNameInput')) {
+        document.getElementById('bizNameInput').value = biz.name;
+      }
+      if (document.activeElement !== document.getElementById('bizUnitInput')) {
+        document.getElementById('bizUnitInput').value = biz.unitLabel;
+      }
+      document.getElementById('kpiChpaSub').textContent = `Capital ${biz.name}: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Ganancia: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`;
 
       document.getElementById('accountsList').innerHTML = summary.accounts.map(a => {
-        const eqText = a.currency === 'Bs' && summary.bcvRate <= 0
-          ? '<span class="warn">Define tasa BCV para ver en $</span>'
-          : `≈ $${fmtNum(a.equivalentUsd)}`;
+        let eqText = `≈ $${fmtNum(a.equivalentUsd)}`;
+        if (a.currency === 'Bs' && summary.bcvRate <= 0) {
+          eqText = '<span class="warn">Define tasa BCV para ver en $</span>';
+        } else if (a.currency === 'Bs' && summary.parallelRate > 0 && a.equivalentUsdParallel > 0) {
+          eqText = `≈ $${fmtNum(a.equivalentUsd)} BCV · ~$${fmtNum(a.equivalentUsdParallel)} paral.`;
+        }
         return `
           <div class="account-row">
             <div>
@@ -1052,6 +1203,126 @@
 
       renderTransactionsOnly();
       renderFixedAndProjection(data);
+      renderCharts(data.charts);
+    }
+
+    function renderCharts(charts) {
+      if (!charts) return;
+      document.getElementById('chartsMonthLabel').textContent =
+        `Semana: $${fmtNum(charts.weeklyTotalExpenseUsd || 0)} · Mes (${charts.currentMonth}): $${fmtNum(charts.totalMonthExpenseUsd)}`;
+
+      const weekly = charts.weeklyExpenses || [];
+      const weeklyEl = document.getElementById('chartWeeklyExpenses');
+      if (weekly.length === 0) {
+        weeklyEl.innerHTML = '<div class="subtitle">Sin datos de semana.</div>';
+      } else {
+        const hasWeekTx = (charts.weeklyTxCount || 0) > 0;
+        const maxWeek = Math.max(...weekly.map(d => d.amountUsd), 1);
+        const w = 320, h = 145, padB = 22, padT = 18;
+        const barW = 28;
+        const gap = 14;
+        const bars = weekly.map((d, idx) => {
+          const barH = d.amountUsd > 0 ? Math.max(4, Math.round((d.amountUsd / maxWeek) * (h - padB - padT))) : 2;
+          const x = 14 + idx * (barW + gap);
+          const y = h - padB - barH;
+          const fill = d.amountUsd > 0 ? '#a855f7' : '#253454';
+          return `
+            <g>
+              <title>${escHtml(d.dayLabel)} (${formatDateVE(d.date)}): $${fmtNum(d.amountUsd)}</title>
+              <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="3" fill="${fill}" />
+              <text x="${x + barW / 2}" y="${h - 6}" text-anchor="middle" fill="#93a4c2" font-size="9">${escHtml(d.dayLabel)}</text>
+              ${d.amountUsd > 0 ? `<text x="${x + barW / 2}" y="${y - 4}" text-anchor="middle" fill="#e6edf7" font-size="8.5">$${Math.round(d.amountUsd)}</text>` : ''}
+            </g>
+          `;
+        }).join('');
+        const weekRange = `${formatDateVE(charts.weekStartDate)} – ${formatDateVE(charts.weekEndDate)}`;
+        const weekSummary = hasWeekTx
+          ? `${charts.weeklyTxCount} mov. (${weekRange}) · Ingresos: $${fmtNum(charts.weeklyTotalIncomeUsd || 0)} · Gastos: $${fmtNum(charts.weeklyTotalExpenseUsd || 0)}`
+          : `Sin movimientos aún en esta semana (${weekRange}).`;
+        weeklyEl.innerHTML = `
+          <svg class="svg-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bars}</svg>
+          <div class="subtitle" style="font-size:0.75rem; margin-top:4px;">${escHtml(weekSummary)}</div>
+        `;
+      }
+
+      const daily = charts.dailyExpenses || [];
+      const dailyEl = document.getElementById('chartDailyExpenses');
+      if (daily.length === 0) {
+        dailyEl.innerHTML = '<div class="subtitle">Sin gastos registrados en este mes todavía.</div>';
+      } else {
+        const maxDay = Math.max(...daily.map(d => d.amountUsd), 1);
+        const w = 320, h = 150, padB = 22, padT = 18;
+        const barW = Math.max(10, Math.min(28, Math.floor((w - 20) / daily.length) - 4));
+        const gap = Math.max(4, Math.floor((w - 20 - barW * daily.length) / Math.max(1, daily.length)));
+        const bars = daily.map((d, idx) => {
+          const barH = Math.max(4, Math.round((d.amountUsd / maxDay) * (h - padB - padT)));
+          const x = 10 + idx * (barW + gap);
+          const y = h - padB - barH;
+          return `
+            <g>
+              <title>Día ${d.day}: $${fmtNum(d.amountUsd)}</title>
+              <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="3" fill="#38bdf8" />
+              <text x="${x + barW / 2}" y="${h - 6}" text-anchor="middle" fill="#93a4c2" font-size="9">${d.day}</text>
+              ${daily.length <= 10 ? `<text x="${x + barW / 2}" y="${y - 4}" text-anchor="middle" fill="#e6edf7" font-size="8">$${Math.round(d.amountUsd)}</text>` : ''}
+            </g>
+          `;
+        }).join('');
+        dailyEl.innerHTML = `<svg class="svg-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bars}</svg>`;
+      }
+
+      const cats = charts.categoryBreakdown || [];
+      const catEl = document.getElementById('chartCategories');
+      if (cats.length === 0) {
+        catEl.innerHTML = '<div class="subtitle">Sin gastos por categoría este mes.</div>';
+      } else {
+        const palette = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#ef4444', '#14b8a6'];
+        catEl.innerHTML = cats.slice(0, 6).map((c, idx) => {
+          const color = palette[idx % palette.length];
+          return `
+            <div class="cat-row">
+              <div class="cat-meta">
+                <span>${escHtml(c.category)}</span>
+                <span><strong>$${fmtNum(c.amountUsd)}</strong> (${c.percentage}%)</span>
+              </div>
+              <div class="cat-bar-track">
+                <div class="cat-bar-fill" style="width:${Math.max(3, c.percentage)}%; background:${color};"></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const months = charts.monthlyComparison || [];
+      const monEl = document.getElementById('chartMonthly');
+      const hasAny = months.some(m => m.incomeUsd > 0 || m.expenseUsd > 0);
+      if (!hasAny) {
+        monEl.innerHTML = '<div class="subtitle">Registra ingresos o gastos para ver la comparativa mensual.</div>';
+      } else {
+        const maxM = Math.max(...months.map(m => Math.max(m.incomeUsd, m.expenseUsd)), 1);
+        const w = 320, h = 145, padB = 22, padT = 14;
+        const groupW = Math.floor((w - 16) / months.length);
+        const bw = Math.max(8, Math.floor((groupW - 8) / 2));
+        const groups = months.map((m, idx) => {
+          const gx = 10 + idx * groupW;
+          const incH = m.incomeUsd > 0 ? Math.max(3, Math.round((m.incomeUsd / maxM) * (h - padB - padT))) : 0;
+          const expH = m.expenseUsd > 0 ? Math.max(3, Math.round((m.expenseUsd / maxM) * (h - padB - padT))) : 0;
+          return `
+            <g>
+              <title>${escHtml(m.label)}: Ingresos $${fmtNum(m.incomeUsd)} · Gastos $${fmtNum(m.expenseUsd)}</title>
+              <rect x="${gx}" y="${h - padB - incH}" width="${bw}" height="${incH}" rx="2" fill="#22c55e" />
+              <rect x="${gx + bw + 2}" y="${h - padB - expH}" width="${bw}" height="${expH}" rx="2" fill="#ef4444" />
+              <text x="${gx + bw}" y="${h - 6}" text-anchor="middle" fill="#93a4c2" font-size="8.5">${escHtml(m.label.split(' ')[0])}</text>
+            </g>
+          `;
+        }).join('');
+        monEl.innerHTML = `
+          <svg class="svg-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${groups}</svg>
+          <div class="chart-legend">
+            <span><span class="dot" style="background:#22c55e;"></span>Ingresos</span>
+            <span><span class="dot" style="background:#ef4444;"></span>Gastos</span>
+          </div>
+        `;
+      }
     }
 
     function renderFixedAndProjection(data) {
@@ -1200,6 +1471,12 @@
     function syncBcvApi() {
       runAction('/api/bcv/sync', {}, 'Tasa BCV sincronizada desde API.');
     }
+    function saveParallelManual() {
+      runAction('/api/parallel', { rate: document.getElementById('parallelInput').value }, 'Tasa paralela actualizada.', ['parallelInput']);
+    }
+    function syncParallelApi() {
+      runAction('/api/parallel/sync', {}, 'Tasa paralela sincronizada desde API.');
+    }
     function adjustBalance() {
       runAction('/api/accounts/balance', {
         accountId: document.getElementById('adjAccount').value,
@@ -1235,6 +1512,7 @@
         amount: document.getElementById('expAmount').value,
         category: document.getElementById('expCategory').value,
         description: document.getElementById('expDesc').value,
+        rateType: document.getElementById('expRateType').value || 'bcv',
         date: document.getElementById('expDate').value || undefined
       }, 'Gasto registrado.', ['expAmount', 'expDesc']);
     }
@@ -1246,6 +1524,7 @@
         payScheduleId: document.getElementById('incSchedule').value || null,
         description: document.getElementById('incDesc').value || 'Ingreso',
         isChpaReturn: document.getElementById('incIsChpa').checked,
+        rateType: document.getElementById('incRateType').value || 'bcv',
         date: document.getElementById('incDate').value || undefined
       }, 'Ingreso registrado.', ['incAmount', 'incDesc', 'incIsChpa']);
     }
@@ -1368,14 +1647,21 @@
       }, 'Gasto pendiente reservado.', ['planDesc', 'planAmount']);
     }
     function submitChpa() {
+      const bizName = (currentData && currentData.summary.businessConfig && currentData.summary.businessConfig.name) || 'Emprendimiento';
       runAction('/api/chpa/invest', {
         accountId: document.getElementById('chpaAccount').value,
         inputCurrency: document.getElementById('chpaCurrency').value,
         amount: document.getElementById('chpaAmount').value,
         stockUnitsAdded: document.getElementById('chpaStock').value,
-        description: document.getElementById('chpaDesc').value || 'Inversión Cachapa',
+        description: document.getElementById('chpaDesc').value || `Inversión ${bizName}`,
         date: document.getElementById('chpaDate').value || undefined
-      }, 'Capital invertido en Cachapa.', ['chpaAmount', 'chpaDesc']);
+      }, `Capital invertido en ${bizName}.`, ['chpaAmount', 'chpaDesc']);
+    }
+    function saveBusinessConfig() {
+      runAction('/api/business/config', {
+        name: document.getElementById('bizNameInput').value,
+        unitLabel: document.getElementById('bizUnitInput').value
+      }, 'Nombre de negocio actualizado.');
     }
     function submitLoan() {
       runAction('/api/loans', {

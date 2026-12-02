@@ -1,7 +1,7 @@
 const engine = require('../core/financeEngine');
 const repo = require('../storage/ledgerRepository');
 const { appendSecurityLog } = require('../security/securityStore');
-const { fetchBcvRate } = require('../services/bcvService');
+const { fetchBcvRate, fetchParallelRate } = require('../services/bcvService');
 const { interpretMessage, askFinancialAdvisor } = require('../services/geminiService');
 const { handleBotCommand } = require('./commandParser');
 const {
@@ -747,6 +747,20 @@ async function handleIncomingMessage(msg, config, deps) {
     return { ignored: false, sent, reply };
   }
 
+  if (!hasPhoto && lowerCmd === '/paralelo') {
+    const par = await deps.fetchParallelRate();
+    let reply;
+    if (!par.ok) {
+      reply = `⚠️ No pude consultar la tasa paralela (${escapeMd(par.error)}). Puedes fijarla manual con \`/paralelo 950\`.`;
+    } else {
+      const next = engine.setParallelRate(state, par.rate, par.source);
+      await deps.storage.saveLedgerAsync(next, localLedgerPath);
+      reply = `✅ Tasa paralela sincronizada: *${engine.formatMoneyVE(next.parallelRate)} Bs/$* (${par.source}).`;
+    }
+    const sent = await deps.sendMessage(botToken, chatId, reply);
+    return { ignored: false, sent, reply };
+  }
+
   if (!hasPhoto && text) {
     try {
       const parsed = handleBotCommand(state, text);
@@ -817,6 +831,7 @@ async function processTelegramUpdate(update, config = {}, customDeps = {}) {
   const deps = {
     storage: customDeps.storage || repo,
     fetchBcvRate: customDeps.fetchBcvRate || fetchBcvRate,
+    fetchParallelRate: customDeps.fetchParallelRate || fetchParallelRate,
     interpretMessage: customDeps.interpretMessage || interpretMessage,
     askFinancialAdvisor: customDeps.askFinancialAdvisor || askFinancialAdvisor,
     sendMessage: customDeps.sendMessage || sendTelegramMessage,

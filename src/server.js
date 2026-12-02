@@ -6,7 +6,7 @@ const engine = require('./core/financeEngine');
 const { loadEnvFile } = require('./config/env');
 const { loadLedger, saveLedger, DEFAULT_DATA_PATH } = require('./storage/ledgerStore');
 const repo = require('./storage/ledgerRepository');
-const { fetchBcvRate } = require('./services/bcvService');
+const { fetchBcvRate, fetchParallelRate } = require('./services/bcvService');
 const { handleBotCommand } = require('./bot/commandParser');
 const { buildDailyCheckInMessage } = require('./bot/telegramScaffold');
 const security = require('./security/securityStore');
@@ -79,7 +79,8 @@ function buildStateResponse(state) {
   return {
     state: normalized,
     summary: engine.getFinancialSummary(normalized),
-    projection: engine.getFinancialProjection(normalized)
+    projection: engine.getFinancialProjection(normalized),
+    charts: engine.getDashboardCharts(normalized)
   };
 }
 
@@ -122,6 +123,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
 
   const mutationRoutes = {
     '/api/bcv': (state, body) => engine.setBcvRate(state, body.rate, 'manual'),
+    '/api/parallel': (state, body) => engine.setParallelRate(state, body.rate, 'manual'),
     '/api/accounts/balance': (state, body) => engine.setAccountInitialBalance(state, body),
     '/api/accounts/reconcile': (state, body) => engine.reconcileAccount(state, body),
     '/api/transactions/delete': (state, body) => engine.deleteTransaction(state, body.transactionId),
@@ -135,6 +137,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/fixed/pay': (state, body) => engine.payFixedExpense(state, body),
     '/api/fixed/delete': (state, body) => engine.removeFixedExpense(state, body.fixedExpenseId),
     '/api/chpa/invest': (state, body) => engine.recordChpaInvestment(state, body),
+    '/api/business/config': (state, body) => engine.setBusinessConfig(state, body),
     '/api/loans': (state, body) => engine.recordLoan(state, body),
     '/api/loans/repay': (state, body) => engine.recordLoanRepayment(state, body),
     '/api/goals': (state, body) => engine.addSavingsGoal(state, body),
@@ -251,6 +254,20 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         }
         const current = await readState();
         const next = engine.setBcvRate(current, result.rate, result.source);
+        await writeState(next);
+        return sendJson(res, 200, buildStateResponse(next));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/parallel/sync') {
+        const result = await fetchParallelRate();
+        if (!result.ok) {
+          return sendJson(res, 502, {
+            error: `No se pudo consultar la tasa paralela (${result.error}). Puedes ingresarla manualmente.`,
+            code: 'PARALLEL_API_UNAVAILABLE'
+          });
+        }
+        const current = await readState();
+        const next = engine.setParallelRate(current, result.rate, result.source);
         await writeState(next);
         return sendJson(res, 200, buildStateResponse(next));
       }

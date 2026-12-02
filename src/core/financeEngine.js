@@ -11,7 +11,7 @@ const CATEGORIES = [
   'Otros / Antojos',
   'Personal / Salidas',
   'Cuotas Cashea',
-  'Capital Cachapa',
+  'Capital Emprendimiento',
   'Préstamos dados',
   'Salud / Imprevistos',
   'Suscripciones / Cloud'
@@ -96,23 +96,27 @@ function assertPositiveAmount(amount, fieldName = 'monto') {
   return round2(num);
 }
 
-function assertValidRate(bcvRate) {
-  const rate = parseMoney(bcvRate);
+function assertValidRate(rateValue, label = 'BCV') {
+  const rate = parseMoney(rateValue);
   if (!Number.isFinite(rate) || rate <= 0) {
-    const err = new Error('La tasa BCV debe ser mayor a 0 antes de operar entre $ y Bs.');
-    err.code = 'INVALID_BCV_RATE';
+    const err = new Error(`La tasa ${label} debe ser mayor a 0 antes de operar entre $ y Bs.`);
+    err.code = label === 'paralela' ? 'INVALID_PARALLEL_RATE' : 'INVALID_BCV_RATE';
     throw err;
   }
   return round2(rate);
 }
 
 function createDefaultLedger(options = {}) {
-  const initialBcvRate = options.bcvRate ? assertValidRate(options.bcvRate) : 0;
+  const initialBcvRate = options.bcvRate ? assertValidRate(options.bcvRate, 'BCV') : 0;
+  const initialParallelRate = options.parallelRate ? assertValidRate(options.parallelRate, 'paralela') : 0;
   return {
     version: 1,
     bcvRate: initialBcvRate,
     bcvUpdatedAt: initialBcvRate > 0 ? new Date().toISOString() : null,
     bcvSource: initialBcvRate > 0 ? (options.bcvSource || 'manual') : null,
+    parallelRate: initialParallelRate,
+    parallelUpdatedAt: initialParallelRate > 0 ? new Date().toISOString() : null,
+    parallelSource: initialParallelRate > 0 ? (options.parallelSource || 'manual') : null,
     accounts: [
       { id: 'efectivo_usd', name: 'Efectivo $', currency: 'USD', balance: 0 },
       { id: 'bdv_bs', name: 'Banco de Venezuela', currency: 'Bs', balance: 0 },
@@ -122,6 +126,10 @@ function createDefaultLedger(options = {}) {
     ],
     paySchedule: cloneState(DEFAULT_PAY_SCHEDULE),
     houseReservedUsd: 0,
+    businessConfig: {
+      name: String(options.businessName || 'Emprendimiento').trim() || 'Emprendimiento',
+      unitLabel: String(options.unitLabel || 'unidades').trim() || 'unidades'
+    },
     chpa: {
       stockUnits: 0,
       capitalInvestedPendingUsd: 0,
@@ -154,6 +162,17 @@ function normalizeLedger(state) {
   if (!Array.isArray(next.loans)) next.loans = [];
   if (!Array.isArray(next.goals)) next.goals = [];
   if (!Array.isArray(next.transactions)) next.transactions = [];
+  if (!Number.isFinite(Number(next.parallelRate)) || Number(next.parallelRate) < 0) {
+    next.parallelRate = 0;
+  }
+  if (next.parallelUpdatedAt === undefined) next.parallelUpdatedAt = null;
+  if (next.parallelSource === undefined) next.parallelSource = null;
+  if (!next.businessConfig || typeof next.businessConfig !== 'object') {
+    next.businessConfig = { name: 'Emprendimiento', unitLabel: 'unidades' };
+  } else {
+    next.businessConfig.name = String(next.businessConfig.name || 'Emprendimiento').trim() || 'Emprendimiento';
+    next.businessConfig.unitLabel = String(next.businessConfig.unitLabel || 'unidades').trim() || 'unidades';
+  }
   return next;
 }
 
@@ -174,51 +193,83 @@ function findAccount(state, accountId) {
 
 /**
  * Convierte un monto expresado en inputCurrency ('USD' o 'Bs')
- * a la moneda nativa de la cuenta, manteniendo trazabilidad en ambas monedas.
+ * a la moneda nativa de la cuenta, manteniendo trazabilidad en ambas monedas
+ * y guardando la foto de tasa BCV y tasa paralela opcional.
  */
-function resolveCurrencyConversion({ amount, inputCurrency, accountCurrency, bcvRate }) {
+function resolveCurrencyConversion({
+  amount,
+  inputCurrency,
+  accountCurrency,
+  bcvRate,
+  parallelRate = 0,
+  rateType = 'bcv'
+}) {
   const cleanAmount = assertPositiveAmount(amount);
   const src = inputCurrency === 'Bs' ? 'Bs' : 'USD';
   const dst = accountCurrency === 'Bs' ? 'Bs' : 'USD';
+  const bcv = Number(bcvRate) > 0 ? round2(bcvRate) : 0;
+  const par = Number(parallelRate) > 0 ? round2(parallelRate) : 0;
+  const useParallel = rateType === 'parallel';
 
   if (src === dst) {
     if (src === 'USD') {
-      const rate = Number(bcvRate) > 0 ? round2(bcvRate) : 0;
+      const infoRate = useParallel && par > 0 ? par : bcv;
       return {
         amountAccount: cleanAmount,
         amountUsd: cleanAmount,
-        amountBs: rate > 0 ? round2(cleanAmount * rate) : 0,
-        bcvRateUsed: rate
+        amountBs: infoRate > 0 ? round2(cleanAmount * infoRate) : 0,
+        bcvRateUsed: bcv,
+        parallelRateUsed: par,
+        amountUsdParallel: par > 0 ? cleanAmount : 0,
+        rateTypeUsed: useParallel ? 'parallel' : 'bcv'
       };
     }
     // Ambas son Bs
-    const rate = assertValidRate(bcvRate);
+    const activeRate = useParallel ? assertValidRate(par, 'paralela') : assertValidRate(bcv, 'BCV');
     return {
       amountAccount: cleanAmount,
-      amountUsd: round2(cleanAmount / rate),
+      amountUsd: round2(cleanAmount / activeRate),
       amountBs: cleanAmount,
-      bcvRateUsed: rate
+      bcvRateUsed: bcv,
+      parallelRateUsed: par,
+      amountUsdParallel: par > 0 ? round2(cleanAmount / par) : 0,
+      rateTypeUsed: useParallel ? 'parallel' : 'bcv'
     };
   }
 
-  const rate = assertValidRate(bcvRate);
+  const activeRate = useParallel ? assertValidRate(par, 'paralela') : assertValidRate(bcv, 'BCV');
   if (src === 'USD' && dst === 'Bs') {
-    const convertedBs = round2(cleanAmount * rate);
+    const convertedBs = round2(cleanAmount * activeRate);
     return {
       amountAccount: convertedBs,
       amountUsd: cleanAmount,
       amountBs: convertedBs,
-      bcvRateUsed: rate
+      bcvRateUsed: bcv,
+      parallelRateUsed: par,
+      amountUsdParallel: par > 0 ? round2(convertedBs / par) : 0,
+      rateTypeUsed: useParallel ? 'parallel' : 'bcv'
     };
   }
 
   // src === 'Bs' && dst === 'USD'
-  const convertedUsd = round2(cleanAmount / rate);
+  const convertedUsd = round2(cleanAmount / activeRate);
   return {
     amountAccount: convertedUsd,
     amountUsd: convertedUsd,
     amountBs: cleanAmount,
-    bcvRateUsed: rate
+    bcvRateUsed: bcv,
+    parallelRateUsed: par,
+    amountUsdParallel: par > 0 ? round2(cleanAmount / par) : 0,
+    rateTypeUsed: useParallel ? 'parallel' : 'bcv'
+  };
+}
+
+function buildTxRateSnapshot(conv) {
+  return {
+    bcvRateUsed: conv.bcvRateUsed || 0,
+    parallelRateUsed: conv.parallelRateUsed || 0,
+    amountUsdParallel: conv.amountUsdParallel || 0,
+    rateTypeUsed: conv.rateTypeUsed || 'bcv'
   };
 }
 
@@ -241,9 +292,41 @@ function creditAccount(account, amountInAccountCurrency) {
 
 function setBcvRate(state, newRate, source = 'manual') {
   const next = cloneState(state);
-  next.bcvRate = assertValidRate(newRate);
+  next.bcvRate = assertValidRate(newRate, 'BCV');
   next.bcvUpdatedAt = new Date().toISOString();
   next.bcvSource = source;
+  return next;
+}
+
+function setParallelRate(state, newRate, source = 'manual') {
+  const next = cloneState(state);
+  const raw = String(newRate == null ? '' : newRate).trim();
+  const parsed = parseMoney(raw);
+  if (raw === '' || parsed === 0) {
+    next.parallelRate = 0;
+    next.parallelUpdatedAt = null;
+    next.parallelSource = null;
+    return next;
+  }
+  next.parallelRate = assertValidRate(newRate, 'paralela');
+  next.parallelUpdatedAt = new Date().toISOString();
+  next.parallelSource = source;
+  return next;
+}
+
+function setBusinessConfig(state, { name, unitLabel } = {}) {
+  const next = normalizeLedger(state);
+  const cleanName = String(name || '').trim();
+  const cleanUnit = String(unitLabel || '').trim();
+  if (!cleanName) {
+    const err = new Error('Debes indicar un nombre para tu negocio o emprendimiento.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  next.businessConfig = {
+    name: cleanName.slice(0, 40),
+    unitLabel: (cleanUnit || 'unidades').slice(0, 24)
+  };
   return next;
 }
 
@@ -257,10 +340,12 @@ function setAccountInitialBalance(state, { accountId, balance, date }) {
     err.code = 'INVALID_AMOUNT';
     throw err;
   }
-  const next = cloneState(state);
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
   const prev = round2(account.balance);
   account.balance = round2(num);
+  const diff = round2(num - prev);
+  const pRate = Number(next.parallelRate) > 0 ? round2(next.parallelRate) : 0;
 
   next.transactions.unshift({
     id: createId('tx'),
@@ -269,12 +354,16 @@ function setAccountInitialBalance(state, { accountId, balance, date }) {
     accountId: account.id,
     accountName: account.name,
     currency: account.currency,
-    amountAccount: round2(num - prev),
+    amountAccount: diff,
     amountUsd: account.currency === 'USD'
-      ? round2(num - prev)
-      : (next.bcvRate > 0 ? round2((num - prev) / next.bcvRate) : 0),
-    amountBs: account.currency === 'Bs' ? round2(num - prev) : 0,
+      ? diff
+      : (next.bcvRate > 0 ? round2(diff / next.bcvRate) : 0),
+    amountBs: account.currency === 'Bs' ? diff : 0,
     bcvRateUsed: next.bcvRate || 0,
+    parallelRateUsed: pRate,
+    amountUsdParallel: account.currency === 'USD'
+      ? (pRate > 0 ? diff : 0)
+      : (pRate > 0 ? round2(diff / pRate) : 0),
     category: 'Ajuste Inicial',
     description: `Saldo establecido en ${account.name}: ${round2(num)} ${account.currency}`,
     createdAt: new Date().toISOString()
@@ -295,7 +384,7 @@ function reconcileAccount(state, { accountId, realBalance, note = '', date }) {
     throw err;
   }
 
-  const next = cloneState(state);
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
   const target = round2(num);
   const current = round2(account.balance);
@@ -309,12 +398,16 @@ function reconcileAccount(state, { accountId, realBalance, note = '', date }) {
   const isLoss = diff < 0;
   const absDiff = round2(Math.abs(diff));
   const rate = Number(next.bcvRate) > 0 ? round2(next.bcvRate) : 0;
+  const pRate = Number(next.parallelRate) > 0 ? round2(next.parallelRate) : 0;
   const amountUsd = account.currency === 'USD'
     ? absDiff
     : (rate > 0 ? round2(absDiff / rate) : 0);
   const amountBs = account.currency === 'Bs'
     ? absDiff
     : (rate > 0 ? round2(absDiff * rate) : 0);
+  const amountUsdParallel = account.currency === 'USD'
+    ? (pRate > 0 ? absDiff : 0)
+    : (pRate > 0 ? round2(absDiff / pRate) : 0);
 
   const cleanNote = String(note || '').trim();
   const defaultDesc = isLoss
@@ -332,6 +425,8 @@ function reconcileAccount(state, { accountId, realBalance, note = '', date }) {
     amountUsd,
     amountBs,
     bcvRateUsed: rate,
+    parallelRateUsed: pRate,
+    amountUsdParallel,
     category: isLoss ? 'Descuadre / Faltante' : 'Ajuste / Sobrante',
     description: cleanNote || defaultDesc,
     createdAt: new Date().toISOString()
@@ -350,17 +445,21 @@ function recordIncome(state, payload) {
     description = 'Ingreso registrado',
     payScheduleId = null,
     isChpaReturn = false,
+    rateType = 'bcv',
     date
   } = payload;
 
-  const next = cloneState(state);
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
+  const businessName = next.businessConfig.name;
   const effectiveCurrency = inputCurrency || account.currency;
   const conv = resolveCurrencyConversion({
     amount,
     inputCurrency: effectiveCurrency,
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   creditAccount(account, conv.amountAccount);
@@ -397,8 +496,8 @@ function recordIncome(state, payload) {
     amountAccount: conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
-    category: isChpaReturn ? 'Retorno Cachapa' : 'Ingreso',
+    ...buildTxRateSnapshot(conv),
+    category: isChpaReturn ? `Retorno ${businessName}` : 'Ingreso',
     description,
     meta: {
       payScheduleId,
@@ -422,6 +521,7 @@ function recordExpense(state, payload) {
     inputCurrency,
     category = 'Personal / Salidas',
     description,
+    rateType = 'bcv',
     date,
     plannedExpenseId = null
   } = payload;
@@ -432,14 +532,16 @@ function recordExpense(state, payload) {
     throw err;
   }
 
-  const next = cloneState(state);
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
   const effectiveCurrency = inputCurrency || account.currency;
   const conv = resolveCurrencyConversion({
     amount,
     inputCurrency: effectiveCurrency,
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   debitAccount(account, conv.amountAccount);
@@ -469,7 +571,7 @@ function recordExpense(state, payload) {
     amountAccount: -conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
+    ...buildTxRateSnapshot(conv),
     category,
     description: String(description).trim(),
     meta: { houseDeductedUsd },
@@ -529,7 +631,9 @@ function recordCasheaPurchase(state, payload) {
       amount: down,
       inputCurrency: downPaymentCurrency,
       accountCurrency: account.currency,
-      bcvRate: next.bcvRate
+      bcvRate: next.bcvRate,
+      parallelRate: next.parallelRate,
+      rateType: payload.rateType || 'bcv'
     });
     debitAccount(account, conv.amountAccount);
 
@@ -544,7 +648,7 @@ function recordCasheaPurchase(state, payload) {
       amountAccount: -conv.amountAccount,
       amountUsd: conv.amountUsd,
       amountBs: conv.amountBs,
-      bcvRateUsed: conv.bcvRateUsed,
+      ...buildTxRateSnapshot(conv),
       category,
       description: `Inicial Cashea: ${String(description).trim()}`,
       createdAt: new Date().toISOString()
@@ -688,7 +792,7 @@ function filterNewCasheaDebts(state, debts) {
   return { addedDebts, skippedCount };
 }
 
-function payCasheaInstallment(state, { debtId, installmentId, accountId, date }) {
+function payCasheaInstallment(state, { debtId, installmentId, accountId, rateType = 'bcv', date }) {
   const next = cloneState(state);
   const debt = next.casheaDebts.find(d => d.id === debtId);
   if (!debt) {
@@ -709,7 +813,9 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, date })
     amount: installment.amountUsd,
     inputCurrency: 'USD',
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   debitAccount(account, conv.amountAccount);
@@ -731,7 +837,7 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, date })
     amountAccount: -conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
+    ...buildTxRateSnapshot(conv),
     category: 'Cuotas Cashea',
     description: `Cuota #${installment.number} Cashea: ${debt.description}`,
     meta: {
@@ -774,15 +880,21 @@ function addPlannedExpense(state, { description, estimatedUsd, category = 'Moto 
 /**
  * Registra capital que sale de tu sueldo/cuentas para insumos de Chpa (ej. saco de jojoto $25).
  */
-function recordChpaInvestment(state, { accountId, amount, inputCurrency, description = 'Compra de insumo Cachapa', stockUnitsAdded = 0, date }) {
-  const next = cloneState(state);
+function recordChpaInvestment(state, { accountId, amount, inputCurrency, description, stockUnitsAdded = 0, rateType = 'bcv', date }) {
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
+  const businessName = next.businessConfig.name;
+  const finalDesc = description && String(description).trim()
+    ? String(description).trim()
+    : `Compra de insumo (${businessName})`;
   const effectiveCurrency = inputCurrency || account.currency;
   const conv = resolveCurrencyConversion({
     amount,
     inputCurrency: effectiveCurrency,
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   debitAccount(account, conv.amountAccount);
@@ -805,9 +917,9 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
     amountAccount: -conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
-    category: 'Capital Cachapa',
-    description,
+    ...buildTxRateSnapshot(conv),
+    category: `Capital ${businessName}`,
+    description: finalDesc,
     meta: { stockUnitsAdded: addedUnits },
     createdAt: new Date().toISOString()
   });
@@ -818,21 +930,23 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
 /**
  * Registra un préstamo dado a un amigo o familiar ($ en efectivo o Bs por transferencia).
  */
-function recordLoan(state, { personName, accountId, amount, inputCurrency, note = '', date }) {
+function recordLoan(state, { personName, accountId, amount, inputCurrency, note = '', rateType = 'bcv', date }) {
   if (!personName || !String(personName).trim()) {
     const err = new Error('Debes indicar a quién le prestaste el dinero.');
     err.code = 'MISSING_PERSON';
     throw err;
   }
 
-  const next = cloneState(state);
+  const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
   const effectiveCurrency = inputCurrency || account.currency;
   const conv = resolveCurrencyConversion({
     amount,
     inputCurrency: effectiveCurrency,
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   debitAccount(account, conv.amountAccount);
@@ -860,7 +974,7 @@ function recordLoan(state, { personName, accountId, amount, inputCurrency, note 
     amountAccount: -conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
+    ...buildTxRateSnapshot(conv),
     category: 'Préstamos dados',
     description: `Préstamo a ${String(personName).trim()}${note ? ` (${note})` : ''}`,
     createdAt: new Date().toISOString()
@@ -872,7 +986,7 @@ function recordLoan(state, { personName, accountId, amount, inputCurrency, note 
 /**
  * Registra cuando un amigo/familiar te paga total o parcialmente un préstamo.
  */
-function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, date }) {
+function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, rateType = 'bcv', date }) {
   const next = cloneState(state);
   const loan = next.loans.find(l => l.id === loanId && l.status === 'open');
   if (!loan) {
@@ -887,7 +1001,9 @@ function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, 
     amount,
     inputCurrency: effectiveCurrency,
     accountCurrency: account.currency,
-    bcvRate: next.bcvRate
+    bcvRate: next.bcvRate,
+    parallelRate: next.parallelRate,
+    rateType
   });
 
   // Se descuenta del saldo pendiente en la moneda original del préstamo
@@ -920,7 +1036,7 @@ function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, 
     amountAccount: conv.amountAccount,
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
-    bcvRateUsed: conv.bcvRateUsed,
+    ...buildTxRateSnapshot(conv),
     category: 'Préstamos dados',
     description: `Pago recibido de ${loan.personName}`,
     createdAt: new Date().toISOString()
@@ -1060,28 +1176,37 @@ function getFinancialSummary(state, referenceDate = null) {
   const currentMonth = refDate.slice(0, 7);
   state = normalized;
   const rate = Number(state.bcvRate) > 0 ? round2(state.bcvRate) : 0;
+  const parallelRate = Number(state.parallelRate) > 0 ? round2(state.parallelRate) : 0;
 
   let totalUsdCash = 0;
   let totalBs = 0;
   let totalLiquidUsdEquivalent = 0;
+  let totalLiquidUsdParallelEquivalent = 0;
 
   const accountsBreakdown = (state.accounts || []).map(acc => {
     const bal = round2(acc.balance);
     let eqUsd = 0;
+    let eqUsdParallel = 0;
     if (acc.currency === 'USD') {
       totalUsdCash = round2(totalUsdCash + bal);
       eqUsd = bal;
+      eqUsdParallel = parallelRate > 0 ? bal : 0;
     } else {
       totalBs = round2(totalBs + bal);
       eqUsd = rate > 0 ? round2(bal / rate) : 0;
+      eqUsdParallel = parallelRate > 0 ? round2(bal / parallelRate) : 0;
     }
     totalLiquidUsdEquivalent = round2(totalLiquidUsdEquivalent + eqUsd);
+    if (parallelRate > 0) {
+      totalLiquidUsdParallelEquivalent = round2(totalLiquidUsdParallelEquivalent + eqUsdParallel);
+    }
     return {
       id: acc.id,
       name: acc.name,
       currency: acc.currency,
       balance: bal,
-      equivalentUsd: eqUsd
+      equivalentUsd: eqUsd,
+      equivalentUsdParallel: eqUsdParallel
     };
   });
 
@@ -1147,10 +1272,14 @@ function getFinancialSummary(state, referenceDate = null) {
   return {
     bcvRate: rate,
     bcvUpdatedAt: state.bcvUpdatedAt,
+    parallelRate,
+    parallelUpdatedAt: state.parallelUpdatedAt || null,
+    parallelSource: state.parallelSource || null,
     accounts: accountsBreakdown,
     totalUsdCash,
     totalBs,
     totalLiquidUsdEquivalent,
+    totalLiquidUsdParallelEquivalent,
     casheaPendingUsd,
     casheaPendingBs: rate > 0 ? round2(casheaPendingUsd * rate) : 0,
     pendingInstallments,
@@ -1167,6 +1296,7 @@ function getFinancialSummary(state, referenceDate = null) {
     currentMonth,
     receivablesUsd,
     openLoans,
+    businessConfig: cloneState(state.businessConfig),
     chpa: cloneState(state.chpa)
   };
 }
@@ -1402,6 +1532,139 @@ function deleteTransaction(state, transactionId) {
   return next;
 }
 
+/**
+ * Calcula las series deterministas para los gráficos visuales del Dashboard:
+ * 1) Gastos por día del mes actual
+ * 2) Distribución por categoría del mes actual
+ * 3) Comparativa Ingresos vs Gastos de los últimos 6 meses
+ */
+function getDashboardCharts(state, referenceDate = null) {
+  const normalized = normalizeLedger(state);
+  const refDate = referenceDate || todayISO();
+  const currentMonth = refDate.slice(0, 7);
+  const [yNum, mNum, dNum] = refDate.split('-').map(Number);
+
+  // Semana actual: Lunes (0) .. Domingo (6)
+  const refUtc = new Date(Date.UTC(yNum, mNum - 1, dNum));
+  const dayOfWeek = (refUtc.getUTCDay() + 6) % 7; // Lun=0 .. Dom=6
+  const weekStartDate = addDaysISO(refDate, -dayOfWeek);
+  const weekEndDate = addDaysISO(weekStartDate, 6);
+  const weekDayNames = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  const weekMap = new Map();
+  for (let i = 0; i < 7; i++) {
+    const dtStr = addDaysISO(weekStartDate, i);
+    weekMap.set(dtStr, {
+      dayLabel: weekDayNames[i],
+      date: dtStr,
+      amountUsd: 0,
+      amountBs: 0,
+      count: 0
+    });
+  }
+
+  const expenseTypes = new Set(['expense', 'cashea_payment', 'cashea_downpayment', 'reconcile_loss']);
+  const incomeTypes = new Set(['income', 'chpa_income']);
+
+  const dailyMap = new Map();
+  const categoryMap = new Map();
+  const monthMap = new Map();
+
+  for (let i = 5; i >= 0; i--) {
+    const dt = new Date(Date.UTC(yNum, mNum - 1 - i, 1));
+    const mk = dt.toISOString().slice(0, 7);
+    monthMap.set(mk, { month: mk, incomeUsd: 0, expenseUsd: 0 });
+  }
+
+  let totalMonthExpenseUsd = 0;
+  let weeklyTotalExpenseUsd = 0;
+  let weeklyTotalIncomeUsd = 0;
+  let weeklyTxCount = 0;
+
+  for (const tx of normalized.transactions || []) {
+    const dateStr = String(tx.date || '');
+    const mk = dateStr.slice(0, 7);
+    const usd = round2(Number(tx.amountUsd) || 0);
+    const bs = round2(Number(tx.amountBs) || 0);
+    const inWeek = dateStr >= weekStartDate && dateStr <= weekEndDate;
+
+    if (incomeTypes.has(tx.type)) {
+      if (monthMap.has(mk)) {
+        const m = monthMap.get(mk);
+        m.incomeUsd = round2(m.incomeUsd + usd);
+      }
+      if (inWeek) {
+        weeklyTotalIncomeUsd = round2(weeklyTotalIncomeUsd + usd);
+        weeklyTxCount += 1;
+      }
+    }
+
+    if (expenseTypes.has(tx.type)) {
+      if (monthMap.has(mk)) {
+        const m = monthMap.get(mk);
+        m.expenseUsd = round2(m.expenseUsd + usd);
+      }
+      if (inWeek && weekMap.has(dateStr)) {
+        const w = weekMap.get(dateStr);
+        w.amountUsd = round2(w.amountUsd + usd);
+        w.amountBs = round2(w.amountBs + bs);
+        w.count += 1;
+        weeklyTotalExpenseUsd = round2(weeklyTotalExpenseUsd + usd);
+        weeklyTxCount += 1;
+      }
+      if (mk === currentMonth && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        totalMonthExpenseUsd = round2(totalMonthExpenseUsd + usd);
+
+        const dayNum = parseInt(dateStr.slice(8, 10), 10);
+        const dayEntry = dailyMap.get(dateStr) || { day: dayNum, date: dateStr, amountUsd: 0, amountBs: 0 };
+        dayEntry.amountUsd = round2(dayEntry.amountUsd + usd);
+        dayEntry.amountBs = round2(dayEntry.amountBs + bs);
+        dailyMap.set(dateStr, dayEntry);
+
+        const cat = tx.category || 'Otros / Antojos';
+        const catEntry = categoryMap.get(cat) || { category: cat, amountUsd: 0, amountBs: 0 };
+        catEntry.amountUsd = round2(catEntry.amountUsd + usd);
+        catEntry.amountBs = round2(catEntry.amountBs + bs);
+        categoryMap.set(cat, catEntry);
+      }
+    }
+  }
+
+  const weeklyExpenses = Array.from(weekMap.values());
+  const dailyExpenses = Array.from(dailyMap.values()).sort((a, b) => a.day - b.day);
+  const categoryBreakdown = Array.from(categoryMap.values())
+    .sort((a, b) => b.amountUsd - a.amountUsd)
+    .map(c => ({
+      ...c,
+      percentage: totalMonthExpenseUsd > 0 ? Math.round((c.amountUsd / totalMonthExpenseUsd) * 1000) / 10 : 0
+    }));
+
+  const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+  const monthlyComparison = Array.from(monthMap.values()).map(m => {
+    const mm = parseInt(m.month.slice(5, 7), 10);
+    return {
+      month: m.month,
+      label: `${monthNames[mm - 1] || m.month} ${m.month.slice(2, 4)}`,
+      incomeUsd: m.incomeUsd,
+      expenseUsd: m.expenseUsd,
+      netUsd: round2(m.incomeUsd - m.expenseUsd)
+    };
+  });
+
+  return {
+    currentMonth,
+    totalMonthExpenseUsd,
+    weekStartDate,
+    weekEndDate,
+    weeklyTotalExpenseUsd,
+    weeklyTotalIncomeUsd,
+    weeklyTxCount,
+    weeklyExpenses,
+    dailyExpenses,
+    categoryBreakdown,
+    monthlyComparison
+  };
+}
+
 module.exports = {
   CATEGORIES,
   DEFAULT_PAY_SCHEDULE,
@@ -1411,6 +1674,8 @@ module.exports = {
   createDefaultLedger,
   normalizeLedger,
   setBcvRate,
+  setParallelRate,
+  setBusinessConfig,
   setAccountInitialBalance,
   reconcileAccount,
   deleteTransaction,
@@ -1430,5 +1695,6 @@ module.exports = {
   addSavingsGoal,
   contributeToGoal,
   getFinancialSummary,
-  getFinancialProjection
+  getFinancialProjection,
+  getDashboardCharts
 };

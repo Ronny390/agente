@@ -21,19 +21,29 @@ function resolveAccountAlias(token) {
 
 function formatSummaryText(summary) {
   const f = engine.formatMoneyVE;
+  const parTxt = summary.parallelRate > 0 ? ` | Paralelo: ${f(summary.parallelRate)} Bs/$` : '';
   const lines = [
-    `📊 *Resumen Financiero* (Tasa BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'})`,
+    `📊 *Resumen Financiero* (BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}${parTxt})`,
     '',
     '*Cuentas:*'
   ];
 
   for (const acc of summary.accounts) {
-    const eq = acc.currency === 'Bs' && summary.bcvRate > 0 ? ` (~$${f(acc.equivalentUsd)})` : '';
+    let eq = '';
+    if (acc.currency === 'Bs' && summary.bcvRate > 0) {
+      const parEq = summary.parallelRate > 0 && acc.equivalentUsdParallel > 0
+        ? ` / ~$${f(acc.equivalentUsdParallel)} paral.`
+        : '';
+      eq = ` (~$${f(acc.equivalentUsd)}${parEq})`;
+    }
     lines.push(`• ${acc.name}: ${f(acc.balance)} ${acc.currency}${eq}`);
   }
 
   lines.push('');
-  lines.push(`💵 Total líquido equivalente: $${f(summary.totalLiquidUsdEquivalent)}`);
+  const totalPar = summary.parallelRate > 0 && summary.totalLiquidUsdParallelEquivalent > 0
+    ? ` (Paralelo: ~$${f(summary.totalLiquidUsdParallelEquivalent)})`
+    : '';
+  lines.push(`💵 Total líquido equivalente: $${f(summary.totalLiquidUsdEquivalent)}${totalPar}`);
   lines.push(`🧾 Deuda Cashea pendiente: $${f(summary.casheaPendingUsd)}`);
   lines.push(`🛠️ Gastos planificados pendientes: $${f(summary.plannedPendingUsd)}`);
   lines.push(`🏠 Reservado Casa: $${f(summary.houseReservedUsd)}`);
@@ -44,7 +54,8 @@ function formatSummaryText(summary) {
   }
   lines.push('');
   lines.push(`🤝 Te deben (préstamos): ~$${f(summary.receivablesUsd)}`);
-  lines.push(`🌽 Capital en Cachapa por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
+  const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
+  lines.push(`💼 Capital en ${bizName} por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
 
   return lines.join('\n');
 }
@@ -87,13 +98,14 @@ function handleNaturalQuery(state, text) {
         '• `/proyeccion` — Ver meta mensual y gastos fijos',
         '• `/bcv` — Actualizar tasa BCV en vivo',
         '• `/tasa monto` — Actualizar tasa BCV',
+        '• `/paralelo [monto|0]` — Fijar o quitar tasa paralela',
         '• `/gasto monto cuenta motivo` — Registrar gasto',
         '• `/ingreso monto cuenta motivo` — Registrar ingreso',
-        '• `/cachapa monto cuenta motivo` — Invertir en Cachapa',
+        '• `/negocio monto cuenta motivo` — Invertir en tu emprendimiento',
         '• `/preste monto cuenta persona` — Registrar préstamo',
         '',
         'Cuentas: `efectivo`, `bdv`, `banesco`, `mercantil`, `binance`',
-        'Consultas: "cuanto tengo", "cashea", "cachapa", "quien me debe"'
+        'Consultas: "cuanto tengo", "cashea", "emprendimiento", "quien me debe"'
       ].join('\n')
     };
   }
@@ -116,10 +128,11 @@ function handleNaturalQuery(state, text) {
     };
   }
 
-  if (/(cachapa|chpa|jojoto|ganancia)/.test(lower)) {
+  if (/(emprendimiento|negocio|cachapa|chpa|jojoto|ganancia)/.test(lower)) {
+    const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
     return {
       state,
-      reply: `🌽 Cachapa → Capital por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${engine.formatMoneyVE(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits}`
+      reply: `💼 ${biz.name} → Capital por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${engine.formatMoneyVE(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`
     };
   }
 
@@ -193,6 +206,15 @@ function handleBotCommand(state, rawText) {
     return { state: next, reply: `✅ Tasa BCV actualizada a ${engine.formatMoneyVE(next.bcvRate)} Bs/$.` };
   }
 
+  if (cmd === '/paralelo') {
+    const raw = parts[1];
+    const next = engine.setParallelRate(state, raw, 'telegram_manual');
+    if (next.parallelRate <= 0) {
+      return { state: next, reply: 'ℹ️ Tasa paralela desactivada.' };
+    }
+    return { state: next, reply: `✅ Tasa paralela actualizada a ${engine.formatMoneyVE(next.parallelRate)} Bs/$.` };
+  }
+
   if (cmd === '/gasto') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
     const accountId = resolveAccountAlias(parts[2]);
@@ -237,13 +259,14 @@ function handleBotCommand(state, rawText) {
     };
   }
 
-  if (cmd === '/cachapa' || cmd === '/chpa') {
+  if (cmd === '/negocio' || cmd === '/emprendimiento' || cmd === '/cachapa' || cmd === '/chpa') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
     const accountId = resolveAccountAlias(parts[2]);
     if (!accountId) {
       return { state, reply: 'Indica la cuenta después del monto: efectivo, bdv, banesco o mercantil.' };
     }
-    const desc = parts.slice(3).join(' ').trim() || 'Inversión capital Cachapa';
+    const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
+    const desc = parts.slice(3).join(' ').trim() || `Inversión capital ${bizName}`;
     const next = engine.recordChpaInvestment(state, {
       accountId,
       amount,
@@ -253,7 +276,7 @@ function handleBotCommand(state, rawText) {
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `🌽 Capital invertido en Cachapa registrado.\nCapital pendiente por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)}.`
+      reply: `💼 Capital invertido en ${bizName} registrado.\nCapital pendiente por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)}.`
     };
   }
 
