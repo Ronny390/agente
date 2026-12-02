@@ -4,6 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Asistente Financiero ($ / Bs)</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Finanzas" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
   <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=cabinet-grotesk@700,800&display=swap" />
   <style>
@@ -235,7 +242,7 @@
     }
     .subtabs {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
       gap: 6px;
       background: #0b0b0e;
       padding: 5px;
@@ -511,6 +518,169 @@
   </style>
 </head>
 <body>
+  <div id="saasAuthOverlay" class="pin-overlay">
+    <div class="pin-card" style="max-width:450px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <h2 style="margin:0; font-size:1.25rem;" id="saasAuthTitle">Asistente Financiero ($ / Bs)</h2>
+      </div>
+      <p class="subtitle" style="margin:0 0 14px 0;" id="saasAuthSubtitle">Control personal bimoneda, cuentas reales, créditos, metas y bot de Telegram privado.</p>
+      <div class="subtabs" id="saasPublicAuthTabs" style="grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom:14px;">
+        <button type="button" class="subtab-btn active" id="authTabLoginBtn" onclick="showAuthMode('login', this)">Ingresar</button>
+        <button type="button" class="subtab-btn" id="authTabRegBtn" onclick="showAuthMode('register', this)">Crear Cuenta</button>
+      </div>
+
+      <div id="authPaneLogin">
+        <label>Teléfono o Correo</label>
+        <input id="saasLoginId" type="text" placeholder="Ej. 04141234567 o correo@gmail.com" style="width:100%; margin-bottom:10px;" />
+        <label>Clave de acceso</label>
+        <input id="saasLoginPin" type="password" placeholder="Tu clave (incluye símbolo)" style="width:100%; margin-bottom:12px;" onkeydown="if(event.key==='Enter') submitSaasLogin()" />
+        <button type="button" style="width:100%;" onclick="submitSaasLogin()">Entrar a mi Panel</button>
+        <button type="button" id="biometricLoginBtn" class="secondary" style="width:100%; margin-top:8px; display:none;" onclick="loginWithBiometrics()">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 0 0 8 11a4 4 0 1 1 8 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0 0 15.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 0 0 8 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
+          <span>Ingresar con Huella / Face ID</span>
+        </button>
+      </div>
+
+      <div id="authPaneRegister" style="display:none;">
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="full">
+            <label>Tu nombre o negocio</label>
+            <input id="saasRegName" type="text" placeholder="Ej. Alexly / María Pérez" />
+          </div>
+          <div>
+            <label>Teléfono / WhatsApp</label>
+            <input id="saasRegPhone" type="text" placeholder="Ej. 04141234567" />
+          </div>
+          <div>
+            <label>Correo (opcional si usas teléfono)</label>
+            <input id="saasRegEmail" type="email" placeholder="nombre@gmail.com" />
+          </div>
+          <div class="full">
+            <label>Crea tu clave (mínimo 6 caracteres y 1 símbolo: / * - + @ #)</label>
+            <input id="saasRegPin" type="password" placeholder="Ej. Ronny*2026" onkeydown="if(event.key==='Enter') submitSaasRegister()" />
+          </div>
+        </div>
+        <div class="subtitle" style="font-size:0.78rem; margin-bottom:10px;">
+          Arrancas con <strong>7 días gratis de prueba</strong>. Si te gusta, luego activas tu año en <strong>Plan Básico ($7/año)</strong> o <strong>Plan Pro con tu API Gemini ($12/año)</strong>.
+        </div>
+        <button type="button" style="width:100%;" onclick="submitSaasRegister()">Crear cuenta y probar gratis</button>
+      </div>
+
+      <div id="authPaneAdmin" style="display:none;">
+        <label>Clave privada de Administrador (ADMIN_PIN)</label>
+        <input id="saasAdminPin" type="password" placeholder="Ingresa ADMIN_PIN" style="width:100%; margin-bottom:12px;" onkeydown="if(event.key==='Enter') submitAdminLogin()" />
+        <button type="button" style="width:100%; background:var(--config-accent); color:#ffffff;" onclick="submitAdminLogin()">Entrar al Panel Administrador</button>
+        <button type="button" class="secondary" style="width:100%; margin-top:8px;" onclick="exitAdminHashMode()">Volver a acceso cliente</button>
+      </div>
+
+      <div id="saasAuthError" class="bad" style="font-size:0.84rem; margin-top:10px; display:none;"></div>
+      <div id="authInstallWrap" style="margin-top:14px; text-align:center;">
+        <button type="button" class="secondary small" id="authInstallBtn" onclick="installPwaApp()" style="background:transparent; border-color:transparent; color:var(--muted); text-decoration:underline; font-size:0.82rem;">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <span>Instalar la app en tu teléfono</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="adminPanel" class="container" style="display:none;">
+    <header>
+      <div>
+        <h1>Panel Administrador SaaS</h1>
+        <div class="subtitle">Gestión de clientes, licencias anuales, planes Básico/Pro y aprobación de pagos (privacidad garantizada: sin acceso a saldos privados).</div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="secondary" onclick="loadAdminOverview()">Actualizar</button>
+        <button type="button" class="secondary" onclick="logoutSaas()">Cerrar sesión Admin</button>
+      </div>
+    </header>
+
+    <section class="kpis" id="adminKpis"></section>
+
+    <div class="card" style="margin-bottom:18px;">
+      <h3 style="margin-top:0;">Tus Datos de Cobro y Telegram (lo que ven tus clientes para pagarte)</h3>
+      <div class="form-grid">
+        <div>
+          <label>Tu usuario de Telegram para recibir comprobantes</label>
+          <input id="admBillTelegram" type="text" placeholder="Ej. @mi_usuario_telegram" />
+        </div>
+        <div>
+          <label>Pago Móvil (Banco · Cédula · Teléfono)</label>
+          <input id="admBillPagoMovil" type="text" placeholder="Ej. BDV (0102) · V-12345678 · 0414-1234567" />
+        </div>
+        <div>
+          <label>Binance Pay / USDT (opcional)</label>
+          <input id="admBillBinance" type="text" placeholder="Ej. correo@gmail.com o Binance ID" />
+        </div>
+        <div>
+          <label>Zelle / Otro medio (opcional)</label>
+          <input id="admBillZelle" type="text" placeholder="Ej. zelle@correo.com (Titular)" />
+        </div>
+        <div>
+          <label>WhatsApp alternativo (opcional)</label>
+          <input id="admBillWhatsapp" type="text" placeholder="Ej. 584141234567 (dejar vacío si solo usas Telegram)" />
+        </div>
+        <div>
+          <label>Instrucciones adicionales para el cliente</label>
+          <input id="admBillNote" type="text" placeholder="Ej. Envía tu captura por Telegram y te activamos en minutos." />
+        </div>
+        <div class="full">
+          <button type="button" onclick="adminSaveBillingSettings()">Guardar Datos de Cobro</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <h3 style="margin-top:0;">Pagos Reportados por Clientes</h3>
+      <div id="adminPaymentsList"><div class="subtitle">Cargando...</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <h3 style="margin-top:0;">Crear Cliente Nuevo</h3>
+      <div class="form-grid">
+        <div>
+          <label>Nombre / Negocio</label>
+          <input id="admNewName" type="text" placeholder="Ej. Alexly" />
+        </div>
+        <div>
+          <label>Teléfono / WhatsApp</label>
+          <input id="admNewPhone" type="text" placeholder="04141234567" />
+        </div>
+        <div>
+          <label>Correo (opcional)</label>
+          <input id="admNewEmail" type="email" placeholder="cliente@gmail.com" />
+        </div>
+        <div>
+          <label>Clave inicial (mín. 6 caracteres y 1 símbolo /*-+)</label>
+          <input id="admNewPin" type="text" placeholder="Ej. Cliente*26" />
+        </div>
+        <div>
+          <label>Plan</label>
+          <select id="admNewTier">
+            <option value="basic">Básico ($7/año)</option>
+            <option value="pro_byok">Pro — Tu API Gemini ($12/año)</option>
+          </select>
+        </div>
+        <div>
+          <label>Duración inicial</label>
+          <select id="admNewDays">
+            <option value="365">Activo 1 año (365 días)</option>
+            <option value="7">Prueba 7 días</option>
+            <option value="30">1 mes (30 días)</option>
+          </select>
+        </div>
+        <div class="full">
+          <button type="button" onclick="adminCreateUser()">Crear Cliente</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;">Clientes Registrados</h3>
+      <div class="table-wrap" id="adminUsersTable"><div class="subtitle">Cargando...</div></div>
+    </div>
+  </div>
+
   <div id="pinOverlay" class="pin-overlay">
     <div class="pin-card">
       <h2 style="margin-top:0; font-size:1.2rem; display:flex; align-items:center; gap:8px;">
@@ -547,7 +717,22 @@
     </div>
   </div>
 
-  <div class="container">
+  <div id="mainAppContainer" class="container">
+    <div id="saasUserBar" class="card" style="display:none; margin-bottom:14px; padding:10px 14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div style="font-size:0.86rem;">
+          <strong id="saasUserName">—</strong>
+          <span class="subtitle"> · </span>
+          <span id="saasUserPlanBadge" style="font-weight:600; color:var(--accent);">Plan</span>
+          <span class="subtitle" id="saasUserLicenseText"></span>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="small secondary" onclick="openBotAndPlanTab()">Mi Plan &amp; Telegram</button>
+          <button type="button" class="small secondary" onclick="logoutSaas()">Salir</button>
+        </div>
+      </div>
+    </div>
+    <div id="saasExpiredBanner" class="toast error" style="position:static; display:none; max-width:none; margin-bottom:14px;"></div>
     <header>
       <div>
         <h1>Asistente Financiero Personal ($ / Bs)</h1>
@@ -567,6 +752,10 @@
         <input id="parallelInput" type="text" inputmode="decimal" placeholder="Paralelo (0=off)" style="width: 112px;" />
         <button class="secondary" onclick="saveParallelManual()">Paralelo</button>
         <button class="secondary" onclick="syncParallelApi()" title="Consultar paralelo">API Par.</button>
+        <button class="secondary icon-btn" id="installAppBtn" style="display:none;" onclick="installPwaApp()" title="Instalar en tu teléfono o PC" aria-label="Instalar App">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <span style="font-size:0.78rem;">Instalar App</span>
+        </button>
         <button class="secondary icon-btn" onclick="downloadBackup()" title="Descargar respaldo JSON" aria-label="Descargar respaldo JSON">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         </button>
@@ -617,8 +806,8 @@
           <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
           <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
           <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
-          <button class="tab-btn" onclick="showTab('bot', this)">Bot Telegram</button>
-          <button class="tab-btn" onclick="showTab('security', this); loadSecurityLogs();">Seguridad</button>
+          <button class="tab-btn" id="tabBtnBot" onclick="showTab('bot', this)">Bot Telegram</button>
+          <button class="tab-btn" id="tabBtnSecurity" onclick="showTab('security', this); loadSecurityLogs();">Seguridad</button>
           <button class="tab-btn tab-config-btn" onclick="showTab('config', this)">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
             <span>Personalizar</span>
@@ -921,6 +1110,7 @@
             <button type="button" class="subtab-btn" id="subtabBtnAccounts" onclick="showConfigSubtab('accounts', this)">Cuentas</button>
             <button type="button" class="subtab-btn" id="subtabBtnCategories" onclick="showConfigSubtab('categories', this)">Categorías</button>
             <button type="button" class="subtab-btn" id="subtabBtnPlanning" onclick="showConfigSubtab('planning', this)">Planificación</button>
+            <button type="button" class="subtab-btn" id="subtabBtnBiometric" style="display:none;" onclick="showConfigSubtab('biometric', this)">Huella / Face ID</button>
           </div>
 
           <div id="cfg-sub-modules" class="cfg-subpane">
@@ -1025,9 +1215,97 @@
               </div>
             </div>
           </div>
+
+          <div id="cfg-sub-biometric" class="cfg-subpane" style="display:none;">
+            <div class="subtitle" style="margin-bottom:10px;">
+              Opcional: activa la <strong>huella dactilar, Face ID o PIN de tu teléfono</strong> para iniciar sesión sin escribir tu clave cada vez.
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+              <input id="cfgBioLabel" type="text" placeholder="Nombre del dispositivo (ej. Mi Teléfono)" style="flex:1 1 200px;" />
+              <button type="button" onclick="registerBiometricPasskey()">Activar Huella / Face ID</button>
+            </div>
+            <div id="cfgBiometricHint" class="subtitle" style="font-size:0.78rem; margin-bottom:10px;"></div>
+            <div id="cfgPasskeysList"></div>
+          </div>
         </div>
 
         <div id="tab-bot" class="tab-pane" style="display:none;">
+          <div id="saasBotPlanBox" style="display:none; margin-bottom:14px;">
+            <div class="card" style="background:#0d0d11; margin-bottom:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <strong>1. Cómo conectar tu Telegram privado</strong>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="small" onclick="copySaasLinkCmd()">Copiar comando</button>
+                  <button type="button" class="small secondary" onclick="saasRegenerateLinkCode()">Nuevo código</button>
+                </div>
+              </div>
+              <div class="subtitle" style="margin-bottom:8px; line-height:1.5;">
+                1) Busca <strong id="saasBotHandle">nuestro bot oficial</strong> en Telegram y presiona <strong>Iniciar</strong>.<br />
+                2) Envía este mensaje exacto en el chat del bot:<br />
+                3) Listo: ya puedes usar <code>/gasto</code>, <code>/ingreso</code>, <code>/saldo</code> y recibir tu resumen diario.
+              </div>
+              <div class="bot-box" style="min-height:auto; margin-bottom:8px;" id="saasLinkCommandBox">/vincular ------</div>
+              <div id="saasLinkedChatsList" class="subtitle">Sin chats vinculados aún.</div>
+            </div>
+
+            <div class="card" style="background:#0d0d11; margin-bottom:12px;">
+              <strong style="display:block; margin-bottom:6px;">2. Tu Plan y Clave IA de Gemini (BYOK)</strong>
+              <div id="saasPlanSummaryText" class="subtitle" style="margin-bottom:10px;">—</div>
+              <div id="saasByokWrap" style="display:none;">
+                <label>Tu API Key gratuita de Google AI Studio (<span id="saasGeminiMaskLabel">Sin configurar</span>)</label>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+                  <input id="saasGeminiKeyInput" type="password" placeholder="AIzaSy..." style="flex:1 1 200px;" />
+                  <button type="button" class="small" onclick="saasSaveGeminiKey()">Guardar clave</button>
+                  <button type="button" class="small secondary" onclick="saasTestGeminiKey()">Probar</button>
+                  <button type="button" class="small secondary" onclick="saasDeleteGeminiKey()">Quitar</button>
+                </div>
+                <div class="subtitle" style="font-size:0.76rem;">
+                  Guía rápida: 1) Entra a aistudio.google.com → 2) Create API Key → 3) Pégala aquí. Se guarda cifrada y es solo tuya.
+                </div>
+              </div>
+              <div id="saasBasicAiHint" class="subtitle" style="display:none; font-size:0.8rem;">
+                En Plan Básico todos los comandos rápidos (<code>/gasto</code>, <code>/ingreso</code>, <code>/saldo</code>, <code>/ayuda</code>) y el check-in diario funcionan sin necesidad de clave Gemini. Para fotos y lenguaje natural, solicita el cambio a Plan Pro abajo.
+              </div>
+            </div>
+
+            <div class="card" style="background:#0d0d11;">
+              <strong style="display:block; margin-bottom:8px;">3. Renovar o Mejorar Plan (Pago anual)</strong>
+              <div id="saasBillingInstructionsBox" class="bot-box" style="min-height:auto; margin-bottom:12px; font-family:var(--font-sans); line-height:1.55;">Cargando datos de pago...</div>
+              <div class="form-grid">
+                <div>
+                  <label>Plan deseado</label>
+                  <select id="saasPayTier" onchange="updateSaasPayPreview()">
+                    <option value="basic">Básico ($7/año)</option>
+                    <option value="pro_byok">Pro — Tu API Gemini ($12/año)</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Método de pago</label>
+                  <select id="saasPayMethod">
+                    <option value="Pago Móvil">Pago Móvil (Bs BCV)</option>
+                    <option value="Binance USDT">Binance USDT</option>
+                    <option value="Zelle">Zelle</option>
+                    <option value="Efectivo $">Efectivo $</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Referencia / Comprobante</label>
+                  <input id="saasPayRef" type="text" placeholder="Ej. 00123456" />
+                </div>
+                <div>
+                  <label>Nota (opcional)</label>
+                  <input id="saasPayNote" type="text" placeholder="Ej. Pago desde BDV" />
+                </div>
+                <div class="full subtitle" id="saasPayAmountPreview">Monto: $7.00</div>
+                <div class="full" style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" onclick="saasSubmitPaymentReport()">Reportar Pago en la App</button>
+                  <button type="button" id="saasPayTelegramBtn" class="secondary" style="display:none;" onclick="openBillingTelegram()">Enviar comprobante por Telegram</button>
+                  <button type="button" id="saasPayWhatsappBtn" class="secondary" style="display:none;" onclick="openBillingWhatsApp()">WhatsApp</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "emprendimiento") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
           <div class="bot-actions">
             <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" />
@@ -1302,11 +1580,27 @@
       }
     }
 
+    const SESSION_STORAGE_KEY = 'fin_session_token';
+    const saasState = {
+      saasMode: false,
+      user: null,
+      isAdmin: false,
+      plans: {},
+      botUsername: '',
+      billingInfo: {}
+    };
+
+    function getStoredToken() {
+      return localStorage.getItem(SESSION_STORAGE_KEY) || '';
+    }
+
     async function api(url, method = 'GET', body = null) {
       const headers = {};
       if (body) headers['Content-Type'] = 'application/json';
       const pin = getStoredPin();
       if (pin) headers['x-dashboard-pin'] = pin;
+      const tok = getStoredToken();
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15000);
@@ -1329,6 +1623,11 @@
 
       const data = await res.json();
       if (res.status === 401) {
+        if (saasState.saasMode) {
+          localStorage.removeItem(SESSION_STORAGE_KEY);
+          showSaasAuthOverlay(data.error || 'Inicia sesión para continuar.');
+          throw new Error(data.error || 'Sesión requerida');
+        }
         localStorage.removeItem(PIN_STORAGE_KEY);
         showPinOverlay(data.error || 'Ingresa tu PIN para continuar.');
         throw new Error(data.error || 'PIN requerido');
@@ -1479,6 +1778,9 @@
 
     function render(data) {
       currentData = data;
+      if (data.user) saasState.user = data.user;
+      if (data.billingInfo) saasState.billingInfo = data.billingInfo;
+      if (saasState.saasMode) renderSaasUserUi();
       const { state, summary } = data;
       const planning = summary.planningConfig || { enabled: false, reserveLabel: 'Apartado' };
       const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea', businessEnabled: true };
@@ -2291,21 +2593,754 @@
       }
     }
 
+    function isAdminUrlMode() {
+      const hash = String(window.location.hash || '').toLowerCase();
+      const params = new URLSearchParams(window.location.search || '');
+      return hash === '#admin' || hash === '#/admin' || params.get('admin') === '1';
+    }
+
+    function exitAdminHashMode() {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname);
+      } else {
+        window.location.hash = '';
+      }
+      showSaasAuthOverlay();
+    }
+
+    function isBiometricReady() {
+      const h = window.location.hostname;
+      const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(h);
+      return Boolean(window.PublicKeyCredential && navigator.credentials && window.isSecureContext && !isIp);
+    }
+
+    function bufToB64Url(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function b64UrlToBuf(b64url) {
+      const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+      const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    }
+
+    function showAuthMode(mode, btn) {
+      const adminOnly = mode === 'admin';
+      document.getElementById('saasPublicAuthTabs').style.display = adminOnly ? 'none' : 'grid';
+      document.getElementById('saasAuthTitle').textContent = adminOnly ? 'Acceso Privado Administrador' : 'Asistente Financiero ($ / Bs)';
+      document.getElementById('saasAuthSubtitle').textContent = adminOnly
+        ? 'Zona exclusiva del dueño del servicio.'
+        : 'Control personal bimoneda, cuentas reales, créditos, metas y bot de Telegram privado.';
+
+      document.querySelectorAll('#saasAuthOverlay .subtab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      document.getElementById('authPaneLogin').style.display = mode === 'login' ? 'block' : 'none';
+      document.getElementById('authPaneRegister').style.display = mode === 'register' ? 'block' : 'none';
+      document.getElementById('authPaneAdmin').style.display = adminOnly ? 'block' : 'none';
+      document.getElementById('saasAuthError').style.display = 'none';
+
+      const bioBtn = document.getElementById('biometricLoginBtn');
+      if (bioBtn) bioBtn.style.display = (!adminOnly && mode === 'login' && isBiometricReady()) ? 'inline-flex' : 'none';
+      const instWrap = document.getElementById('authInstallWrap');
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      if (instWrap) instWrap.style.display = (!adminOnly && !isStandalone) ? 'block' : 'none';
+    }
+
+    function showSaasAuthOverlay(errMsg = '') {
+      document.getElementById('adminPanel').style.display = 'none';
+      document.getElementById('mainAppContainer').style.display = 'none';
+      document.getElementById('saasAuthOverlay').style.display = 'flex';
+      if (isAdminUrlMode()) {
+        showAuthMode('admin');
+      } else {
+        showAuthMode('login', document.getElementById('authTabLoginBtn'));
+      }
+      const errEl = document.getElementById('saasAuthError');
+      if (errMsg) {
+        errEl.textContent = errMsg;
+        errEl.style.display = 'block';
+      } else {
+        errEl.style.display = 'none';
+      }
+    }
+
+    function openBotAndPlanTab() {
+      const btn = document.getElementById('tabBtnBot');
+      if (btn) {
+        showTab('bot', btn);
+        btn.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    function formatTierLabel(tier) {
+      if (tier === 'pro_byok') return 'Pro (Tu API Gemini)';
+      if (tier === 'pro_managed') return 'Pro Todo Incluido';
+      return 'Básico ($7/año)';
+    }
+
+    function updateSaasPayPreview() {
+      const tier = document.getElementById('saasPayTier').value;
+      const plan = (saasState.plans && saasState.plans[tier]) || { annualUsd: 7 };
+      const usd = Number(plan.annualUsd || 7);
+      const bcv = currentData && currentData.summary ? Number(currentData.summary.bcvRate || 0) : 0;
+      const bsTxt = bcv > 0 ? ` ≈ ${fmtNum(usd * bcv)} Bs (a tasa BCV ${fmtNum(bcv)})` : ' (define tasa BCV para ver equivalente en Bs)';
+      document.getElementById('saasPayAmountPreview').textContent = `Monto anual: $${fmtNum(usd)} USD${bsTxt}`;
+    }
+
+    function renderSaasUserUi() {
+      const u = saasState.user;
+      if (!u) return;
+      document.getElementById('saasUserBar').style.display = 'block';
+      document.getElementById('saasUserName').textContent = u.name;
+      document.getElementById('saasUserPlanBadge').textContent = formatTierLabel(u.planTier);
+      const lic = u.license || {};
+      const expText = u.expiresAt ? ` · Vence ${formatDateVE(u.expiresAt)} (${lic.daysRemaining || 0} días)` : '';
+      const statusLabel = lic.effectiveStatus === 'trial' ? 'Prueba gratis' : (lic.active ? 'Activo' : 'Vencido / Suspendido');
+      document.getElementById('saasUserLicenseText').textContent = ` · ${statusLabel}${expText}`;
+
+      const expiredEl = document.getElementById('saasExpiredBanner');
+      if (!lic.active) {
+        expiredEl.style.display = 'flex';
+        expiredEl.style.justifyContent = 'space-between';
+        expiredEl.style.alignItems = 'center';
+        expiredEl.style.gap = '10px';
+        expiredEl.innerHTML = `<span>Tu suscripción venció o está suspendida. Tu respaldo JSON sigue disponible, pero las operaciones están pausadas.</span><button type="button" class="small" onclick="openBotAndPlanTab()">Renovar ahora</button>`;
+      } else {
+        expiredEl.style.display = 'none';
+      }
+
+      const secTabBtn = document.getElementById('tabBtnSecurity');
+      if (secTabBtn) secTabBtn.style.display = 'none';
+
+      document.getElementById('saasBotPlanBox').style.display = 'block';
+      document.getElementById('saasBotHandle').textContent = saasState.botUsername ? `@${saasState.botUsername.replace(/^@/, '')}` : 'el bot oficial';
+      document.getElementById('saasLinkCommandBox').textContent = `/vincular ${u.linkCode || '------'}`;
+
+      const chats = Array.isArray(u.telegramChatIds) ? u.telegramChatIds : [];
+      document.getElementById('saasLinkedChatsList').innerHTML = chats.length === 0
+        ? 'Sin chats de Telegram vinculados aún.'
+        : chats.map(cid => `
+            <span style="display:inline-flex; align-items:center; gap:6px; background:#18181c; border:1px solid var(--border); border-radius:8px; padding:4px 8px; margin-right:6px; margin-top:4px;">
+              <span>Chat ${escHtml(cid)}</span>
+              <button type="button" class="small secondary" onclick="saasUnlinkChat('${escHtml(cid)}')">Desvincular</button>
+            </span>
+          `).join('');
+
+      document.getElementById('saasPlanSummaryText').textContent = `Plan actual: ${formatTierLabel(u.planTier)} · Estado: ${statusLabel}${expText}`;
+      const isByok = u.planTier === 'pro_byok';
+      document.getElementById('saasByokWrap').style.display = isByok ? 'block' : 'none';
+      document.getElementById('saasBasicAiHint').style.display = u.planTier === 'basic' ? 'block' : 'none';
+      document.getElementById('saasGeminiMaskLabel').textContent = u.hasGeminiKey ? `Configurada ${u.geminiKeyMask}` : 'Sin configurar';
+      renderBillingInstructions();
+      renderBiometricPanel();
+      updateSaasPayPreview();
+    }
+
+    function renderBillingInstructions() {
+      const box = document.getElementById('saasBillingInstructionsBox');
+      const tgBtn = document.getElementById('saasPayTelegramBtn');
+      const waBtn = document.getElementById('saasPayWhatsappBtn');
+      if (!box) return;
+      const b = saasState.billingInfo || {};
+      const lines = [];
+      if (b.pagoMovil) lines.push(`• Pago Móvil: ${b.pagoMovil}`);
+      if (b.binance) lines.push(`• Binance Pay: ${b.binance}`);
+      if (b.zelle) lines.push(`• Zelle: ${b.zelle}`);
+      if (b.telegramHandle) lines.push(`• Confirmar por Telegram: @${b.telegramHandle.replace(/^@+/, '')}`);
+      if (b.whatsapp) lines.push(`• WhatsApp alternativo: +${b.whatsapp.replace(/^\+/, '')}`);
+      if (b.instructions) lines.push(`• Nota: ${b.instructions}`);
+
+      box.textContent = lines.length > 0
+        ? `Dónde realizar tu pago:\n${lines.join('\n')}`
+        : 'El administrador aún no cargó los datos bancarios aquí. Escríbele por Telegram para confirmar tu pago y luego reporta tu referencia abajo.';
+
+      if (tgBtn) {
+        tgBtn.style.display = b.telegramHandle ? 'inline-flex' : 'none';
+      }
+      if (waBtn) {
+        waBtn.style.display = b.whatsapp ? 'inline-flex' : 'none';
+      }
+    }
+
+    function buildPaymentMessageText() {
+      const u = saasState.user || {};
+      const tier = document.getElementById('saasPayTier').value;
+      const method = document.getElementById('saasPayMethod').value;
+      const ref = document.getElementById('saasPayRef').value.trim();
+      const plan = (saasState.plans && saasState.plans[tier]) || { annualUsd: 7 };
+      const usd = Number(plan.annualUsd || 7);
+      const bcv = currentData && currentData.summary ? Number(currentData.summary.bcvRate || 0) : 0;
+      const bsTxt = bcv > 0 ? ` (${fmtNum(usd * bcv)} Bs a BCV)` : '';
+      return [
+        `Hola, soy ${u.name || 'cliente'} (${u.phone || u.email || ''}).`,
+        `Quiero activar/renovar el ${formatTierLabel(tier)} por $${fmtNum(usd)} USD${bsTxt}.`,
+        `Método: ${method}${ref ? ` · Ref: ${ref}` : ''}.`,
+        'Aquí te envío mi comprobante.'
+      ].join('\n');
+    }
+
+    function openBillingTelegram() {
+      const b = saasState.billingInfo || {};
+      const handle = String(b.telegramHandle || '').trim().replace(/^@+/, '');
+      if (!handle) {
+        showToast('No hay usuario de Telegram configurado aún.', 'error');
+        return;
+      }
+      const msg = buildPaymentMessageText();
+      window.open(`https://t.me/${encodeURIComponent(handle)}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+    }
+
+    function openBillingWhatsApp() {
+      const b = saasState.billingInfo || {};
+      const digits = String(b.whatsapp || '').replace(/\D+/g, '');
+      if (!digits) {
+        showToast('No hay número de WhatsApp configurado aún.', 'error');
+        return;
+      }
+      const msg = buildPaymentMessageText();
+      window.open(`https://wa.me/${digits}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+    }
+
+    function renderBiometricPanel() {
+      const btn = document.getElementById('subtabBtnBiometric');
+      if (btn) btn.style.display = saasState.saasMode ? 'block' : 'none';
+      const hintEl = document.getElementById('cfgBiometricHint');
+      const listEl = document.getElementById('cfgPasskeysList');
+      if (!hintEl || !listEl) return;
+
+      if (!window.PublicKeyCredential) {
+        hintEl.textContent = 'Este navegador no soporta biometría web (WebAuthn). Puedes usar tu clave normal.';
+      } else if (/^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) {
+        hintEl.textContent = 'Nota: Para usar Huella / Face ID / Windows Hello en local debes abrir http://localhost:3000 (en 127.0.0.1 el navegador lo bloquea; en Vercel https:// funciona directo).';
+      } else {
+        hintEl.textContent = 'Dispositivos activados en tu cuenta (puedes usarlos en la pantalla de ingreso):';
+      }
+
+      const passkeys = (saasState.user && Array.isArray(saasState.user.passkeys)) ? saasState.user.passkeys : [];
+      listEl.innerHTML = passkeys.length === 0
+        ? '<div class="subtitle">No tienes ningún dispositivo biométrico registrado aún.</div>'
+        : passkeys.map(p => `
+            <div class="account-row">
+              <span><strong>${escHtml(p.label)}</strong> · ${formatDateVE(p.createdAt)}</span>
+              <button type="button" class="small secondary" onclick="deleteBiometricPasskey('${escHtml(p.id)}')">Quitar</button>
+            </div>
+          `).join('');
+    }
+
+    async function registerBiometricPasskey() {
+      if (!isBiometricReady()) {
+        showToast('Abre el sistema en https:// o http://localhost:3000 desde un navegador compatible para registrar biometría.', 'error');
+        return;
+      }
+      try {
+        const opts = await api('/api/auth/webauthn/register/options', 'POST', {});
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64UrlToBuf(opts.challenge),
+            rp: opts.rp,
+            user: {
+              id: b64UrlToBuf(opts.user.id),
+              name: opts.user.name,
+              displayName: opts.user.displayName
+            },
+            pubKeyCredParams: opts.pubKeyCredParams,
+            authenticatorSelection: opts.authenticatorSelection,
+            timeout: opts.timeout
+          }
+        });
+        if (!cred || !cred.response || typeof cred.response.getPublicKey !== 'function') {
+          throw new Error('Tu navegador no permite exportar la llave pública biométrica.');
+        }
+        const spki = cred.response.getPublicKey();
+        if (!spki) {
+          throw new Error('No se obtuvo la llave pública del autenticador.');
+        }
+        const label = document.getElementById('cfgBioLabel').value.trim() || 'Mi Dispositivo';
+        const verified = await api('/api/auth/webauthn/register/verify', 'POST', {
+          challengeToken: opts.challengeToken,
+          credentialId: bufToB64Url(cred.rawId),
+          clientDataJSON: bufToB64Url(cred.response.clientDataJSON),
+          publicKeySpki: bufToB64Url(spki),
+          label
+        });
+        saasState.user = verified.user;
+        clearInputs(['cfgBioLabel']);
+        renderBiometricPanel();
+        showToast('Huella / Face ID activado en este dispositivo.', 'success');
+      } catch (err) {
+        showToast(err.message || 'No se pudo activar la biometría.', 'error');
+      }
+    }
+
+    async function deleteBiometricPasskey(credentialId) {
+      if (!confirm('¿Quitar este acceso biométrico?')) return;
+      try {
+        const res = await api('/api/auth/webauthn/delete', 'POST', { credentialId });
+        saasState.user = res.user;
+        renderBiometricPanel();
+        showToast('Acceso biométrico eliminado.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function loginWithBiometrics() {
+      if (!isBiometricReady()) {
+        showSaasAuthOverlay('La biometría requiere https:// o http://localhost:3000.');
+        return;
+      }
+      try {
+        const opts = await api('/api/auth/webauthn/login/options', 'POST', {});
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            challenge: b64UrlToBuf(opts.challenge),
+            rpId: opts.rpId,
+            timeout: opts.timeout,
+            userVerification: opts.userVerification
+          }
+        });
+        const res = await api('/api/auth/webauthn/login/verify', 'POST', {
+          challengeToken: opts.challengeToken,
+          credentialId: bufToB64Url(assertion.rawId),
+          clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
+          authenticatorData: bufToB64Url(assertion.response.authenticatorData),
+          signature: bufToB64Url(assertion.response.signature)
+        });
+        if (res.token) localStorage.setItem(SESSION_STORAGE_KEY, res.token);
+        saasState.user = res.user;
+        saasState.isAdmin = false;
+        document.getElementById('saasAuthOverlay').style.display = 'none';
+        document.getElementById('mainAppContainer').style.display = 'block';
+        const stateData = await api('/api/state');
+        render(stateData);
+      } catch (err) {
+        showSaasAuthOverlay(err.message || 'No se pudo validar la huella / Face ID.');
+      }
+    }
+
+    async function submitSaasLogin() {
+      const identifier = document.getElementById('saasLoginId').value.trim();
+      const pin = document.getElementById('saasLoginPin').value;
+      try {
+        const data = await api('/api/auth/login', 'POST', { identifier, pin });
+        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+        saasState.user = data.user;
+        saasState.isAdmin = false;
+        document.getElementById('saasAuthOverlay').style.display = 'none';
+        document.getElementById('mainAppContainer').style.display = 'block';
+        const stateData = await api('/api/state');
+        render(stateData);
+      } catch (err) {
+        showSaasAuthOverlay(err.message);
+      }
+    }
+
+    async function submitSaasRegister() {
+      try {
+        const data = await api('/api/auth/register', 'POST', {
+          name: document.getElementById('saasRegName').value,
+          phone: document.getElementById('saasRegPhone').value,
+          email: document.getElementById('saasRegEmail').value,
+          pin: document.getElementById('saasRegPin').value
+        });
+        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+        saasState.user = data.user;
+        saasState.isAdmin = false;
+        document.getElementById('saasAuthOverlay').style.display = 'none';
+        document.getElementById('mainAppContainer').style.display = 'block';
+        const stateData = await api('/api/state');
+        render(stateData);
+        showToast('¡Cuenta creada con 7 días de prueba! Personaliza tus cuentas abajo o en Personalizar.', 'success');
+      } catch (err) {
+        showSaasAuthOverlay(err.message);
+      }
+    }
+
+    async function submitAdminLogin() {
+      try {
+        const pin = document.getElementById('saasAdminPin').value;
+        const data = await api('/api/admin/login', 'POST', { pin });
+        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+        saasState.isAdmin = true;
+        saasState.user = null;
+        document.getElementById('saasAuthOverlay').style.display = 'none';
+        document.getElementById('mainAppContainer').style.display = 'none';
+        document.getElementById('adminPanel').style.display = 'block';
+        await loadAdminOverview();
+      } catch (err) {
+        showSaasAuthOverlay(err.message);
+      }
+    }
+
+    async function logoutSaas() {
+      try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      saasState.user = null;
+      saasState.isAdmin = false;
+      currentData = null;
+      showSaasAuthOverlay();
+    }
+
+    async function copySaasLinkCmd() {
+      const cmd = document.getElementById('saasLinkCommandBox').textContent.trim();
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast(`Copiado: ${cmd}`, 'success');
+      } catch (_) {
+        showToast(`Copia este comando: ${cmd}`, 'success');
+      }
+    }
+
+    async function saasRegenerateLinkCode() {
+      try {
+        const data = await api('/api/user/telegram/regenerate', 'POST', {});
+        saasState.user = data.user;
+        renderSaasUserUi();
+        showToast('Nuevo código de vinculación generado.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function saasUnlinkChat(chatId) {
+      if (!confirm(`¿Desvincular chat ${chatId}?`)) return;
+      try {
+        const data = await api('/api/user/telegram/unlink', 'POST', { chatId });
+        saasState.user = data.user;
+        renderSaasUserUi();
+        showToast('Chat desvinculado.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function saasSaveGeminiKey() {
+      const apiKey = document.getElementById('saasGeminiKeyInput').value.trim();
+      if (!apiKey) {
+        showToast('Pega primero tu API Key de Gemini.', 'error');
+        return;
+      }
+      try {
+        const data = await api('/api/user/gemini', 'POST', { apiKey });
+        saasState.user = data.user;
+        document.getElementById('saasGeminiKeyInput').value = '';
+        renderSaasUserUi();
+        showToast('Clave Gemini guardada y cifrada.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function saasTestGeminiKey() {
+      try {
+        const data = await api('/api/user/gemini/test', 'POST', {});
+        showToast(data.message || 'Clave válida.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function saasDeleteGeminiKey() {
+      if (!confirm('¿Eliminar tu clave Gemini guardada?')) return;
+      try {
+        const data = await api('/api/user/gemini', 'POST', { apiKey: '' });
+        saasState.user = data.user;
+        renderSaasUserUi();
+        showToast('Clave Gemini eliminada.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function saasSubmitPaymentReport() {
+      try {
+        await api('/api/billing/report', 'POST', {
+          requestedTier: document.getElementById('saasPayTier').value,
+          paymentMethod: document.getElementById('saasPayMethod').value,
+          reference: document.getElementById('saasPayRef').value,
+          note: document.getElementById('saasPayNote').value
+        });
+        clearInputs(['saasPayRef', 'saasPayNote']);
+        showToast('Comprobante enviado al administrador para aprobación.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function loadAdminOverview() {
+      try {
+        const data = await api('/api/admin/overview');
+        const users = data.users || [];
+        const payments = data.payments || [];
+        const b = data.billingInfo || {};
+        document.getElementById('admBillTelegram').value = b.telegramHandle ? `@${b.telegramHandle.replace(/^@+/, '')}` : '';
+        document.getElementById('admBillWhatsapp').value = b.whatsapp || '';
+        document.getElementById('admBillPagoMovil').value = b.pagoMovil || '';
+        document.getElementById('admBillBinance').value = b.binance || '';
+        document.getElementById('admBillZelle').value = b.zelle || '';
+        document.getElementById('admBillNote').value = b.instructions || '';
+        const pendingPayments = payments.filter(p => p.status === 'pending');
+        const activeCount = users.filter(u => u.license && u.license.active && u.planStatus === 'active').length;
+        const trialCount = users.filter(u => u.license && u.license.active && u.planStatus === 'trial').length;
+
+        document.getElementById('adminKpis').innerHTML = `
+          <div class="card"><div class="kpi-label">Total Clientes</div><div class="kpi-val">${users.length}</div></div>
+          <div class="card"><div class="kpi-label">Activos Pagos</div><div class="kpi-val ok">${activeCount}</div></div>
+          <div class="card"><div class="kpi-label">En Prueba (Trial)</div><div class="kpi-val warn">${trialCount}</div></div>
+          <div class="card"><div class="kpi-label">Pagos Pendientes</div><div class="kpi-val ${pendingPayments.length ? 'warn' : ''}">${pendingPayments.length}</div></div>
+        `;
+
+        document.getElementById('adminPaymentsList').innerHTML = payments.length === 0
+          ? '<div class="subtitle">No hay pagos reportados aún.</div>'
+          : `<table><tr><th>Cliente</th><th>Plan</th><th>Monto</th><th>Referencia</th><th>Estado</th><th>Acciones</th></tr>${
+              payments.slice(0, 30).map(p => `
+                <tr>
+                  <td><strong>${escHtml(p.userName)}</strong><div class="subtitle">${escHtml(p.userPhone || p.userEmail)}</div></td>
+                  <td>${escHtml(formatTierLabel(p.requestedTier))}</td>
+                  <td>$${fmtNum(p.amountUsd)}${p.amountBs > 0 ? `<div class="subtitle">${fmtNum(p.amountBs)} Bs</div>` : ''}</td>
+                  <td>${escHtml(p.paymentMethod)}: <strong>${escHtml(p.reference)}</strong>${p.note ? `<div class="subtitle">${escHtml(p.note)}</div>` : ''}</td>
+                  <td>${escHtml(p.status)}</td>
+                  <td>
+                    ${p.status === 'pending' ? `
+                      <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                        <button type="button" class="small" onclick="adminApprovePayment('${escHtml(p.id)}')">Aprobar +1 año</button>
+                        <button type="button" class="small secondary" onclick="adminRejectPayment('${escHtml(p.id)}')">Rechazar</button>
+                      </div>
+                    ` : '<span class="subtitle">Resuelto</span>'}
+                  </td>
+                </tr>
+              `).join('')
+            }</table>`;
+
+        document.getElementById('adminUsersTable').innerHTML = users.length === 0
+          ? '<div class="subtitle">Sin clientes registrados aún.</div>'
+          : `<table><tr><th>Cliente</th><th>Plan</th><th>Estado / Vencimiento</th><th>Telegram</th><th>IA Hoy</th><th>Acciones</th></tr>${
+              users.map(u => {
+                const lic = u.license || {};
+                const chatsCount = (u.telegramChatIds || []).length;
+                const usageCount = u.aiUsage && u.aiUsage.count ? u.aiUsage.count : 0;
+                return `
+                  <tr>
+                    <td><strong>${escHtml(u.name)}</strong><div class="subtitle">${escHtml(u.phone || u.email)} · Código: <code>${escHtml(u.linkCode)}</code></div></td>
+                    <td>
+                      <select onchange="adminChangeUserTier('${escHtml(u.id)}', this.value)" style="padding:4px 6px; font-size:0.8rem;">
+                        <option value="basic" ${u.planTier === 'basic' ? 'selected' : ''}>Básico ($7)</option>
+                        <option value="pro_byok" ${u.planTier === 'pro_byok' ? 'selected' : ''}>Pro — Tu API ($12)</option>
+                      </select>
+                    </td>
+                    <td>
+                      <span class="${lic.active ? 'ok' : 'bad'}">${escHtml(lic.effectiveStatus || u.planStatus)}</span>
+                      <div class="subtitle">${formatDateVE(u.expiresAt)} (${lic.daysRemaining || 0}d)</div>
+                    </td>
+                    <td>${chatsCount} chat(s)</td>
+                    <td>${usageCount}${u.hasGeminiKey ? ' · BYOK' : ''}</td>
+                    <td>
+                      <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                        <button type="button" class="small" onclick="adminExtendYear('${escHtml(u.id)}')">+1 Año</button>
+                        <button type="button" class="small secondary" onclick="adminToggleSuspend('${escHtml(u.id)}', '${escHtml(u.planStatus)}')">${u.planStatus === 'suspended' ? 'Reactivar' : 'Suspender'}</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')
+            }</table>`;
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminSaveBillingSettings() {
+      try {
+        await api('/api/admin/billing-settings', 'POST', {
+          telegramHandle: document.getElementById('admBillTelegram').value,
+          whatsapp: document.getElementById('admBillWhatsapp').value,
+          pagoMovil: document.getElementById('admBillPagoMovil').value,
+          binance: document.getElementById('admBillBinance').value,
+          zelle: document.getElementById('admBillZelle').value,
+          instructions: document.getElementById('admBillNote').value
+        });
+        showToast('Datos de cobro y Telegram guardados.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminCreateUser() {
+      try {
+        await api('/api/admin/users/create', 'POST', {
+          name: document.getElementById('admNewName').value,
+          phone: document.getElementById('admNewPhone').value,
+          email: document.getElementById('admNewEmail').value,
+          pin: document.getElementById('admNewPin').value,
+          planTier: document.getElementById('admNewTier').value,
+          activeDays: Number(document.getElementById('admNewDays').value)
+        });
+        clearInputs(['admNewName', 'admNewPhone', 'admNewEmail', 'admNewPin']);
+        showToast('Cliente creado correctamente.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminChangeUserTier(userId, planTier) {
+      try {
+        await api('/api/admin/users/update', 'POST', { userId, planTier });
+        showToast('Plan actualizado.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminExtendYear(userId) {
+      try {
+        await api('/api/admin/users/update', 'POST', { userId, planStatus: 'active', addDays: 365 });
+        showToast('Suscripción activada / extendida +365 días.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminToggleSuspend(userId, currentStatus) {
+      const nextStatus = currentStatus === 'suspended' ? 'active' : 'suspended';
+      try {
+        await api('/api/admin/users/update', 'POST', { userId, planStatus: nextStatus });
+        showToast(nextStatus === 'suspended' ? 'Cliente suspendido.' : 'Cliente reactivado.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminApprovePayment(requestId) {
+      try {
+        await api('/api/admin/payments/approve', 'POST', { requestId, days: 365 });
+        showToast('Pago aprobado y cliente activado por 1 año.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    async function adminRejectPayment(requestId) {
+      const note = prompt('Motivo de rechazo (opcional):', '');
+      if (note === null) return;
+      try {
+        await api('/api/admin/payments/reject', 'POST', { requestId, adminNote: note });
+        showToast('Pago rechazado.', 'success');
+        await loadAdminOverview();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
     async function boot() {
       initDefaultDates();
       try {
-        const authRes = await fetch('/api/auth/status');
+        const headers = {};
+        const tok = getStoredToken();
+        if (tok) headers['Authorization'] = `Bearer ${tok}`;
+        const authRes = await fetch('/api/auth/status', { headers });
         const authData = await authRes.json();
+
+        if (authData.saasMode) {
+          saasState.saasMode = true;
+          saasState.plans = authData.plans || {};
+          saasState.botUsername = authData.botUsername || '';
+          saasState.user = authData.user || null;
+          saasState.isAdmin = Boolean(authData.isAdmin);
+
+          if (saasState.isAdmin) {
+            document.getElementById('mainAppContainer').style.display = 'none';
+            document.getElementById('saasAuthOverlay').style.display = 'none';
+            document.getElementById('adminPanel').style.display = 'block';
+            await loadAdminOverview();
+            return;
+          }
+
+          if (!authData.authenticated) {
+            showSaasAuthOverlay();
+            return;
+          }
+
+          document.getElementById('saasAuthOverlay').style.display = 'none';
+          document.getElementById('adminPanel').style.display = 'none';
+          document.getElementById('mainAppContainer').style.display = 'block';
+          const stateData = await api('/api/state');
+          render(stateData);
+          return;
+        }
+
         if (authData.pinRequired) {
           document.getElementById('lockBtn').style.display = 'inline-flex';
         }
       } catch (_) {}
 
       api('/api/state').then(render).catch(err => {
-        if (!String(err.message).includes('PIN')) showToast(err.message, 'error');
+        if (!String(err.message).includes('PIN') && !String(err.message).includes('Sesión')) {
+          showToast(err.message, 'error');
+        }
       });
     }
 
+    let deferredInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      const btn = document.getElementById('installAppBtn');
+      if (btn) btn.style.display = 'inline-flex';
+    });
+
+    function initPwa() {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      const btn = document.getElementById('installAppBtn');
+      if (btn && isIos && !isStandalone) {
+        btn.style.display = 'inline-flex';
+      }
+      const instWrap = document.getElementById('authInstallWrap');
+      if (instWrap && isStandalone) {
+        instWrap.style.display = 'none';
+      }
+    }
+
+    async function installPwaApp() {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        try { await deferredInstallPrompt.userChoice; } catch (_) {}
+        deferredInstallPrompt = null;
+        const btn = document.getElementById('installAppBtn');
+        if (btn) btn.style.display = 'none';
+        const instWrap = document.getElementById('authInstallWrap');
+        if (instWrap) instWrap.style.display = 'none';
+        return;
+      }
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      if (isIos) {
+        showToast('En iPhone/Safari: toca Compartir (cuadro con flecha) y luego "Agregar a pantalla de inicio".', 'success');
+      } else {
+        showToast('En Android/Chrome o Edge: toca el menú (⋮) del navegador y elige "Instalar aplicación" o "Agregar a pantalla principal".', 'success');
+      }
+    }
+
+    window.addEventListener('hashchange', () => {
+      if (saasState.saasMode && !saasState.user && !saasState.isAdmin) {
+        showSaasAuthOverlay();
+      }
+    });
+
+    initPwa();
     boot();
   </script>
 </body>

@@ -1,5 +1,7 @@
 const engine = require('../core/financeEngine');
 const repo = require('../storage/ledgerRepository');
+const tenantStore = require('../storage/tenantStore');
+const { isLicenseActive, resolveAiAccess, todayCaracasISO } = require('../core/saasRules');
 const { appendSecurityLog } = require('../security/securityStore');
 const { fetchBcvRate, fetchParallelRate } = require('../services/bcvService');
 const { interpretMessage, askFinancialAdvisor } = require('../services/geminiService');
@@ -42,9 +44,19 @@ function formatDateDisplay(isoDate) {
   return `${d}/${m}/${y}`;
 }
 
-function formatDraftPreview(draft) {
+function resolveAccountLabel(accountId, accounts = null) {
+  if (!accountId) return '⚠️ Por elegir';
+  if (Array.isArray(accounts)) {
+    const found = accounts.find(a => a.id === accountId);
+    if (found) return `${found.name} (${found.currency})`;
+  }
+  return ACCOUNT_LABELS[accountId] || accountId;
+}
+
+function formatDraftPreview(draft, accounts = null) {
   const f = engine.formatMoneyVE;
-  const accLabel = draft.accountId ? (ACCOUNT_LABELS[draft.accountId] || draft.accountId) : '⚠️ Por elegir';
+  const accLabel = resolveAccountLabel(draft.accountId, accounts);
+  const bizLabel = draft.businessName || 'Emprendimiento';
   const cur = draft.inputCurrency || draft.currency || '';
 
   if (draft.action === 'set_bcv_rate') {
@@ -141,8 +153,8 @@ function formatDraftPreview(draft) {
 
   const titleByAction = {
     expense: '💸 *Confirmar gasto*',
-    income: draft.isChpaReturn ? '🌽 *Confirmar retorno Cachapa*' : '💰 *Confirmar ingreso*',
-    chpa_investment: '🌽 *Confirmar inversión en Cachapa*',
+    income: draft.isChpaReturn ? `🌽 *Confirmar retorno ${escapeMd(bizLabel)}*` : '💰 *Confirmar ingreso*',
+    chpa_investment: `🌽 *Confirmar inversión en ${escapeMd(bizLabel)}*`,
     loan: '🤝 *Confirmar préstamo dado*',
     set_balance: '🏦 *Confirmar saldo de cuenta*'
   };
@@ -181,7 +193,18 @@ function formatDraftPreview(draft) {
   return lines.join('\n');
 }
 
-function buildAccountPickerRows(draftId) {
+function buildAccountPickerRows(draftId, accounts = null) {
+  if (Array.isArray(accounts) && accounts.length > 0) {
+    const rows = [];
+    for (let i = 0; i < accounts.length; i += 2) {
+      const pair = accounts.slice(i, i + 2).map(a => ({
+        text: ACCOUNT_LABELS[a.id] || `${a.name} (${a.currency})`,
+        callback_data: `draft:set_account:${draftId}:${a.id}`
+      }));
+      rows.push(pair);
+    }
+    return rows;
+  }
   return [
     [
       { text: '💵 Efectivo $', callback_data: `draft:set_account:${draftId}:efectivo_usd` },
@@ -201,9 +224,9 @@ function draftRequiresAccount(action) {
   return action !== 'set_bcv_rate' && action !== 'add_goal' && action !== 'add_fixed_expense' && action !== 'add_cashea';
 }
 
-function buildDraftKeyboard(draft, forceAccountPicker = false) {
+function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) {
   if (forceAccountPicker) {
-    const rows = buildAccountPickerRows(draft.id);
+    const rows = buildAccountPickerRows(draft.id, accounts);
     const footer = [{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }];
     if (draft.accountId || draft.action === 'ambiguous_movement') {
       footer.unshift({ text: '⬅️ Volver', callback_data: `draft:back:${draft.id}` });
@@ -228,7 +251,7 @@ function buildDraftKeyboard(draft, forceAccountPicker = false) {
   }
 
   if (draftRequiresAccount(draft.action) && !draft.accountId) {
-    const rows = buildAccountPickerRows(draft.id);
+    const rows = buildAccountPickerRows(draft.id, accounts);
     rows.push([{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }]);
     return { inline_keyboard: rows };
   }
@@ -327,7 +350,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Saldo actualizado en *${ACCOUNT_LABELS[draft.accountId] || draft.accountId}*.\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
+      message: `✅ Saldo actualizado en *${escapeMd(resolveAccountLabel(draft.accountId, next.accounts))}*.\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -374,9 +397,10 @@ function executeDraftAction(state, draft) {
       date: draft.date || undefined
     });
     const summary = engine.getFinancialSummary(next);
+    const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
     return {
       next,
-      message: `🌽 Inversión en Cachapa registrada (${formatDateDisplay(draft.date)}).\nCapital pendiente por recuperar: *$${f(summary.chpa.capitalInvestedPendingUsd)}*.`
+      message: `📦 Inversión en *${escapeMd(bizName)}* registrada (${formatDateDisplay(draft.date)}).\nCapital pendiente por recuperar: *$${f(summary.chpa.capitalInvestedPendingUsd)}*.`
     };
   }
 
@@ -511,24 +535,52 @@ async function handleGeminiIntent({
   const draft = {
     id: createDraftId(),
     chatId: String(chatId),
+    userId: config.userId || null,
+    businessName: (state.businessConfig && state.businessConfig.name) || 'Emprendimiento',
     ...effectiveIntent,
     createdAt: new Date().toISOString()
   };
 
   await storage.saveDraftAsync(draft, localLedgerPath);
-  const text = formatDraftPreview(draft);
-  const replyMarkup = buildDraftKeyboard(draft, false);
+  const text = formatDraftPreview(draft, state.accounts);
+  const replyMarkup = buildDraftKeyboard(draft, false, state.accounts);
   const sent = await sendMessage(botToken, chatId, text, { replyMarkup });
   return { ignored: false, sent, reply: text, draft };
 }
 
+function createTenantStorageAdapter(tenantStoreApi, userId, tenantOpts) {
+  return {
+    loadLedgerAsync: () => tenantStoreApi.loadUserLedger(userId, tenantOpts),
+    saveLedgerAsync: (next) => tenantStoreApi.saveUserLedger(userId, next, tenantOpts),
+    saveDraftAsync: (draft) => tenantStoreApi.saveTenantDraft(draft, tenantOpts),
+    getDraftAsync: (id) => tenantStoreApi.getTenantDraft(id, tenantOpts),
+    deleteDraftAsync: (id) => tenantStoreApi.deleteTenantDraft(id, tenantOpts)
+  };
+}
+
 async function handleCallbackQuery(callbackQuery, config, deps) {
-  const { botToken, allowedChatId, localLedgerPath } = config;
+  const { botToken, allowedChatId, localLedgerPath, multiTenant, tenantOpts } = config;
   const chatId = callbackQuery.message && callbackQuery.message.chat && callbackQuery.message.chat.id;
   const messageId = callbackQuery.message && callbackQuery.message.message_id;
 
-  if (!chatId || !isAuthorizedChat(chatId, allowedChatId)) {
-    if (chatId) await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Botón ignorado de chat_id=${chatId}`);
+  if (!chatId) return { ignored: true, reason: 'NO_CHAT' };
+
+  let activeStorage = deps.storage;
+  let tenantUser = null;
+  if (multiTenant) {
+    tenantUser = await deps.tenantStore.getRawUserByChatId(chatId, tenantOpts);
+    if (!tenantUser) {
+      await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Tu Telegram no está vinculado.');
+      return { ignored: true, reason: 'UNLINKED_CHAT' };
+    }
+    const license = isLicenseActive(tenantUser);
+    if (!license.active) {
+      await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Suscripción vencida o suspendida.');
+      return { ignored: true, reason: license.reason };
+    }
+    activeStorage = createTenantStorageAdapter(deps.tenantStore, tenantUser.id, tenantOpts);
+  } else if (!isAuthorizedChat(chatId, allowedChatId)) {
+    await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Botón ignorado de chat_id=${chatId}`);
     return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
   }
 
@@ -542,15 +594,27 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   const draftId = parts[2];
   const extra = parts[3];
 
-  const draft = await deps.storage.getDraftAsync(draftId, localLedgerPath);
+  const draft = await activeStorage.getDraftAsync(draftId, localLedgerPath);
   if (!draft) {
     await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Este borrador ya expiró o fue procesado.');
     await deps.editMessage(botToken, chatId, messageId, '⌛ Este borrador ya fue procesado o expiró.');
     return { ignored: false, expired: true };
   }
 
+  if (multiTenant && (draft.userId !== tenantUser.id || String(draft.chatId) !== String(chatId))) {
+    await deps.answerCallbackQuery(botToken, callbackQuery.id, 'No autorizado para este borrador.');
+    return { ignored: true, reason: 'CROSS_TENANT_DRAFT_BLOCKED' };
+  }
+
+  let tenantAccounts = null;
+  let loadedState = null;
+  if (multiTenant || action === 'confirm') {
+    loadedState = await activeStorage.loadLedgerAsync(localLedgerPath);
+    tenantAccounts = loadedState && loadedState.accounts ? loadedState.accounts : null;
+  }
+
   if (action === 'cancel') {
-    await deps.storage.deleteDraftAsync(draftId, localLedgerPath);
+    await activeStorage.deleteDraftAsync(draftId, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cancelado');
     await deps.editMessage(botToken, chatId, messageId, '❌ Operación cancelada. No se modificó ningún saldo.');
     return { ignored: false, cancelled: true };
@@ -558,16 +622,16 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
   if (action === 'pick_account') {
     await deps.answerCallbackQuery(botToken, callbackQuery.id);
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft), {
-      replyMarkup: buildDraftKeyboard(draft, true)
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+      replyMarkup: buildDraftKeyboard(draft, true, tenantAccounts)
     });
     return { ignored: false };
   }
 
   if (action === 'back') {
     await deps.answerCallbackQuery(botToken, callbackQuery.id);
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft), {
-      replyMarkup: buildDraftKeyboard(draft, false)
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+      replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
     });
     return { ignored: false };
   }
@@ -583,7 +647,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
       accountId: it.accountId || draft.accountId || null,
       amount: it.amount,
       inputCurrency: it.inputCurrency || (extra === 'income' ? 'Bs' : undefined),
-      category: extra === 'expense' ? 'Personal / Salidas' : undefined,
+      category: extra === 'expense' ? ((tenantAccounts && loadedState.categories && loadedState.categories[0]) || 'Personal / Salidas') : undefined,
       description: it.description || (extra === 'income' ? 'Ingreso' : 'Gasto'),
       date: it.date || draft.date
     }));
@@ -592,6 +656,8 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
       updatedDraft = {
         id: draft.id,
         chatId: draft.chatId,
+        userId: draft.userId || null,
+        businessName: draft.businessName || 'Emprendimiento',
         createdAt: draft.createdAt,
         ...converted[0]
       };
@@ -599,6 +665,8 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
       updatedDraft = {
         id: draft.id,
         chatId: draft.chatId,
+        userId: draft.userId || null,
+        businessName: draft.businessName || 'Emprendimiento',
         createdAt: draft.createdAt,
         action: 'batch',
         accountId: draft.accountId || converted[0].accountId || null,
@@ -606,34 +674,37 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
         items: converted
       };
     }
-    await deps.storage.saveDraftAsync(updatedDraft, localLedgerPath);
+    await activeStorage.saveDraftAsync(updatedDraft, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, extra === 'income' ? 'Marcado como ingreso' : 'Marcado como gasto');
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(updatedDraft), {
-      replyMarkup: buildDraftKeyboard(updatedDraft, false)
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(updatedDraft, tenantAccounts), {
+      replyMarkup: buildDraftKeyboard(updatedDraft, false, tenantAccounts)
     });
     return { ignored: false, draft: updatedDraft };
   }
 
   if (action === 'set_account') {
-    if (!ACCOUNT_LABELS[extra]) {
+    const matchedAcc = Array.isArray(tenantAccounts)
+      ? tenantAccounts.find(a => a.id === extra)
+      : (ACCOUNT_LABELS[extra] ? { id: extra, currency: extra === 'efectivo_usd' || extra === 'binance_usd' ? 'USD' : 'Bs' } : null);
+    if (!matchedAcc) {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta no válida');
       return { ignored: false, invalidAccount: true };
     }
     draft.accountId = extra;
     if (!draft.inputCurrency) {
-      draft.inputCurrency = extra === 'efectivo_usd' ? 'USD' : 'Bs';
+      draft.inputCurrency = matchedAcc.currency === 'USD' ? 'USD' : 'Bs';
     }
     if (Array.isArray(draft.items)) {
       draft.items = draft.items.map(it => ({
         ...it,
         accountId: extra,
-        inputCurrency: it.inputCurrency || (extra === 'efectivo_usd' ? 'USD' : 'Bs')
+        inputCurrency: it.inputCurrency || (matchedAcc.currency === 'USD' ? 'USD' : 'Bs')
       }));
     }
-    await deps.storage.saveDraftAsync(draft, localLedgerPath);
+    await activeStorage.saveDraftAsync(draft, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta actualizada');
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft), {
-      replyMarkup: buildDraftKeyboard(draft, false)
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+      replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
     });
     return { ignored: false, draft };
   }
@@ -641,13 +712,13 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   if (action === 'confirm') {
     if (draftRequiresAccount(draft.action) && !draft.accountId) {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Primero elige una cuenta');
-      await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft), {
-        replyMarkup: buildDraftKeyboard(draft, true)
+      await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+        replyMarkup: buildDraftKeyboard(draft, true, tenantAccounts)
       });
       return { ignored: false };
     }
 
-    let state = await deps.storage.loadLedgerAsync(localLedgerPath);
+    let state = loadedState || await activeStorage.loadLedgerAsync(localLedgerPath);
 
     if (state.bcvRate <= 0 && draftRequiresAccount(draft.action) && draft.action !== 'set_balance') {
       const bcv = await deps.fetchBcvRate();
@@ -658,12 +729,12 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
     try {
       const result = executeDraftAction(state, draft);
-      const claimed = await deps.storage.deleteDraftAsync(draftId, localLedgerPath);
+      const claimed = await activeStorage.deleteDraftAsync(draftId, localLedgerPath);
       if (claimed === false) {
         await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Ya había sido procesado.');
         return { ignored: false, duplicate: true };
       }
-      await deps.storage.saveLedgerAsync(result.next, localLedgerPath);
+      await activeStorage.saveLedgerAsync(result.next, localLedgerPath);
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Registrado');
       await deps.editMessage(botToken, chatId, messageId, result.message);
       return { ignored: false, confirmed: true, reply: result.message };
@@ -673,8 +744,8 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
         botToken,
         chatId,
         messageId,
-        `${formatDraftPreview(draft)}\n\n⚠️ *No se pudo registrar:* ${escapeMd(err.message)}`,
-        { replyMarkup: buildDraftKeyboard(draft, false) }
+        `${formatDraftPreview(draft, tenantAccounts)}\n\n⚠️ *No se pudo registrar:* ${escapeMd(err.message)}`,
+        { replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts) }
       );
       return { ignored: false, error: err.message };
     }
@@ -685,25 +756,87 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 }
 
 async function handleIncomingMessage(msg, config, deps) {
-  const { botToken, allowedChatId, geminiApiKey, geminiModel, localLedgerPath } = config;
+  const { botToken, allowedChatId, geminiApiKey, geminiModel, localLedgerPath, multiTenant, tenantOpts } = config;
   const chatId = msg.chat && msg.chat.id;
   if (!chatId) return { ignored: true, reason: 'NO_CHAT' };
-
-  if (!isAuthorizedChat(chatId, allowedChatId)) {
-    await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Mensaje ignorado de chat_id=${chatId}`);
-    return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
-  }
 
   const text = (msg.text || msg.caption || '').trim();
   const photos = Array.isArray(msg.photo) ? msg.photo : [];
   const hasPhoto = photos.length > 0;
   const lowerCmd = text.toLowerCase();
 
-  if (!hasPhoto && (lowerCmd === '/dashboard' || lowerCmd === '/panel' || lowerCmd === 'dashboard' || lowerCmd === 'panel')) {
-    return sendDashboardLink(botToken, chatId, config, deps.sendMessage);
+  let activeStorage = deps.storage;
+  let activeAllowedChatId = allowedChatId;
+  let tenantUser = null;
+  let effectiveConfig = config;
+
+  if (multiTenant) {
+    if (!hasPhoto && lowerCmd.startsWith('/vincular')) {
+      const code = text.split(/\s+/)[1] || '';
+      if (!code) {
+        const reply = 'Usa `/vincular TU_CODIGO` (el código de 6 caracteres que ves en tu Panel Web → Bot Telegram).';
+        const sent = await deps.sendMessage(botToken, chatId, reply);
+        return { ignored: false, sent, reply };
+      }
+      try {
+        const linkedUser = await deps.tenantStore.linkTelegramChatByCode(code, chatId, tenantOpts);
+        const reply = `✅ *¡Cuenta vinculada a ${escapeMd(linkedUser.name)}!*\nPlan: *${escapeMd(linkedUser.planTier)}*\nYa puedes usar \`/gasto\`, \`/ingreso\`, \`/saldo\` o \`/ayuda\`.`;
+        const sent = await deps.sendMessage(botToken, chatId, reply);
+        return { ignored: false, sent, reply, linkedUserId: linkedUser.id };
+      } catch (err) {
+        const reply = `❌ ${escapeMd(err.message)}`;
+        const sent = await deps.sendMessage(botToken, chatId, reply);
+        return { ignored: false, sent, reply };
+      }
+    }
+
+    tenantUser = await deps.tenantStore.getRawUserByChatId(chatId, tenantOpts);
+
+    if (!hasPhoto && (lowerCmd === '/start' || lowerCmd === 'start')) {
+      const reply = tenantUser
+        ? `👋 ¡Hola *${escapeMd(tenantUser.name)}*! Tu Telegram ya está conectado a tu cuenta.\nEscribe \`/ayuda\` para ver los comandos o \`/dashboard\` para abrir tu panel.`
+        : '👋 ¡Bienvenido al *Asistente Financiero ($ / Bs)*!\n\nPara conectar tu cuenta privada:\n1. Inicia sesión o regístrate en el Panel Web.\n2. Copia tu código en *Bot Telegram* y envíalo aquí así:\n`/vincular TU_CODIGO`';
+      const sent = await deps.sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply };
+    }
+
+    if (!tenantUser) {
+      const reply = '🔒 Este chat aún no está vinculado a ninguna cuenta.\nRegístrate o entra al Panel Web y envía `/vincular TU_CODIGO` aquí para comenzar.';
+      const sent = await deps.sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply, unlinked: true };
+    }
+
+    if (!hasPhoto && lowerCmd === '/desvincular') {
+      await deps.tenantStore.unlinkTelegramChat(tenantUser.id, chatId, tenantOpts);
+      const reply = '🔓 Este chat fue desvinculado de tu cuenta. Puedes volver a conectarlo en cualquier momento con `/vincular`.';
+      const sent = await deps.sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply };
+    }
+
+    const license = isLicenseActive(tenantUser);
+    if (!license.active) {
+      const reply = '⏳ *Tu suscripción o período de prueba venció / está suspendido.*\nAbre el Panel Web para reportar tu pago o renovar y reactivar tu bot al instante.';
+      const sent = await deps.sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply, licenseExpired: true };
+    }
+
+    activeStorage = createTenantStorageAdapter(deps.tenantStore, tenantUser.id, tenantOpts);
+    activeAllowedChatId = String(chatId);
+    effectiveConfig = {
+      ...config,
+      userId: tenantUser.id,
+      hasDashboardPin: true
+    };
+  } else if (!isAuthorizedChat(chatId, allowedChatId)) {
+    await deps.securityLog('TELEGRAM_UNAUTHORIZED', `Mensaje ignorado de chat_id=${chatId}`);
+    return { ignored: true, reason: 'UNAUTHORIZED_CHAT' };
   }
 
-  let state = await deps.storage.loadLedgerAsync(localLedgerPath);
+  if (!hasPhoto && (lowerCmd === '/dashboard' || lowerCmd === '/panel' || lowerCmd === 'dashboard' || lowerCmd === 'panel')) {
+    return sendDashboardLink(botToken, chatId, effectiveConfig, deps.sendMessage);
+  }
+
+  let state = await activeStorage.loadLedgerAsync(localLedgerPath);
 
   if (!hasPhoto && lowerCmd === '/checkin') {
     const reply = buildDailyCheckInMessage(state);
@@ -740,7 +873,7 @@ async function handleIncomingMessage(msg, config, deps) {
       reply = `⚠️ No pude consultar la tasa BCV (${escapeMd(bcv.error)}). Puedes fijarla manual con \`/tasa 926.36\`.`;
     } else {
       const next = engine.setBcvRate(state, bcv.rate, bcv.source);
-      await deps.storage.saveLedgerAsync(next, localLedgerPath);
+      await activeStorage.saveLedgerAsync(next, localLedgerPath);
       reply = `✅ Tasa BCV sincronizada: *${engine.formatMoneyVE(next.bcvRate)} Bs/$* (${bcv.source}).`;
     }
     const sent = await deps.sendMessage(botToken, chatId, reply);
@@ -754,7 +887,7 @@ async function handleIncomingMessage(msg, config, deps) {
       reply = `⚠️ No pude consultar la tasa paralela (${escapeMd(par.error)}). Puedes fijarla manual con \`/paralelo 950\`.`;
     } else {
       const next = engine.setParallelRate(state, par.rate, par.source);
-      await deps.storage.saveLedgerAsync(next, localLedgerPath);
+      await activeStorage.saveLedgerAsync(next, localLedgerPath);
       reply = `✅ Tasa paralela sincronizada: *${engine.formatMoneyVE(next.parallelRate)} Bs/$* (${par.source}).`;
     }
     const sent = await deps.sendMessage(botToken, chatId, reply);
@@ -766,10 +899,10 @@ async function handleIncomingMessage(msg, config, deps) {
       const parsed = handleBotCommand(state, text);
       if (parsed.matched !== false) {
         if (parsed.state !== state) {
-          await deps.storage.saveLedgerAsync(parsed.state, localLedgerPath);
+          await activeStorage.saveLedgerAsync(parsed.state, localLedgerPath);
         }
         let reply = parsed.reply;
-        if (!allowedChatId) {
+        if (!activeAllowedChatId) {
           reply += `\n\n🔒 Tu \`TELEGRAM_CHAT_ID\` es: \`${chatId}\`\nAgrégalo a tu archivo \`.env\` para bloquear el bot solo para ti.`;
         }
         const sent = await deps.sendMessage(botToken, chatId, reply);
@@ -782,7 +915,20 @@ async function handleIncomingMessage(msg, config, deps) {
     }
   }
 
-  if (!geminiApiKey) {
+  let activeGeminiKey = geminiApiKey;
+  let aiAccess = { allowed: Boolean(geminiApiKey), isOwnKey: false, countTowardsManagedQuota: false };
+  if (multiTenant) {
+    aiAccess = resolveAiAccess(tenantUser, {
+      serverGeminiKey: geminiApiKey,
+      encryptionSecret: config.encryptionSecret,
+      dailyLimit: config.dailyAiLimit
+    });
+    if (!aiAccess.allowed) {
+      const sent = await deps.sendMessage(botToken, chatId, aiAccess.message);
+      return { ignored: false, sent, reply: aiAccess.message, aiBlocked: aiAccess.reason };
+    }
+    activeGeminiKey = aiAccess.apiKey;
+  } else if (!activeGeminiKey) {
     const reply = hasPhoto
       ? '⚠️ Falta `GEMINI_API_KEY` para leer imágenes.'
       : 'Para frases libres falta `GEMINI_API_KEY`. Mientras tanto usa /ayuda para ver los comandos rápidos.';
@@ -801,7 +947,7 @@ async function handleIncomingMessage(msg, config, deps) {
     }
 
     const draftIntent = await deps.interpretMessage({
-      apiKey: geminiApiKey,
+      apiKey: activeGeminiKey,
       model: geminiModel,
       text,
       imageBuffer,
@@ -814,20 +960,26 @@ async function handleIncomingMessage(msg, config, deps) {
       }
     });
 
+    if (multiTenant && aiAccess.countTowardsManagedQuota) {
+      await deps.tenantStore.incrementUserAiUsage(tenantUser.id, todayCaracasISO(), tenantOpts);
+    }
+
     return handleGeminiIntent({
       draftIntent,
       state,
       chatId,
-      allowedChatId,
+      allowedChatId: activeAllowedChatId,
       botToken,
       localLedgerPath,
-      config,
-      storage: deps.storage,
+      config: { ...effectiveConfig, geminiApiKey: activeGeminiKey },
+      storage: activeStorage,
       sendMessage: deps.sendMessage,
       adviseFn: deps.askFinancialAdvisor
     });
   } catch (err) {
-    const reply = `❌ No pude procesar el mensaje con Gemini: ${escapeMd(err.message)}`;
+    const reply = aiAccess.isOwnKey
+      ? `❌ Tu propia clave de Gemini falló o alcanzó su límite (${escapeMd(err.message)}). Revisa tu clave en el Panel Web; mientras tanto los comandos rápidos (\`/gasto\`, \`/ingreso\`, \`/ayuda\`) siguen funcionando.`
+      : `❌ No pude procesar el mensaje con Gemini: ${escapeMd(err.message)}`;
     const sent = await deps.sendMessage(botToken, chatId, reply);
     return { ignored: false, sent, reply };
   }
@@ -836,6 +988,7 @@ async function handleIncomingMessage(msg, config, deps) {
 async function processTelegramUpdate(update, config = {}, customDeps = {}) {
   const deps = {
     storage: customDeps.storage || repo,
+    tenantStore: customDeps.tenantStore || tenantStore,
     fetchBcvRate: customDeps.fetchBcvRate || fetchBcvRate,
     fetchParallelRate: customDeps.fetchParallelRate || fetchParallelRate,
     interpretMessage: customDeps.interpretMessage || interpretMessage,

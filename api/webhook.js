@@ -65,13 +65,16 @@ async function webhookHandler(req, res, customDeps = {}) {
 
   try {
     const update = await readBody(req);
+    const multiTenant = String(process.env.SAAS_MODE || '').trim().toLowerCase() === 'true';
     await processTelegramUpdate(update, {
       botToken,
-      allowedChatId: (process.env.TELEGRAM_CHAT_ID || '').trim(),
+      multiTenant,
+      allowedChatId: multiTenant ? '' : (process.env.TELEGRAM_CHAT_ID || '').trim(),
       geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+      encryptionSecret: (process.env.ENCRYPTION_SECRET || process.env.AUTH_SECRET || '').trim(),
       geminiModel: (process.env.GEMINI_MODEL || '').trim() || undefined,
       dashboardUrl: (process.env.DASHBOARD_URL || '').trim(),
-      hasDashboardPin: Boolean((process.env.DASHBOARD_PIN || '').trim())
+      hasDashboardPin: multiTenant ? true : Boolean((process.env.DASHBOARD_PIN || '').trim())
     });
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

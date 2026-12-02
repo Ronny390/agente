@@ -2,13 +2,23 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const https = require('https');
 const engine = require('./core/financeEngine');
 const { loadEnvFile } = require('./config/env');
 const { loadLedger, saveLedger, DEFAULT_DATA_PATH } = require('./storage/ledgerStore');
 const repo = require('./storage/ledgerRepository');
+const tenantStore = require('./storage/tenantStore');
+const { getPlanCatalog, isLicenseActive, normalizeTier } = require('./core/saasRules');
+const {
+  signSessionToken,
+  verifySessionToken,
+  generateChallenge,
+  verifyWebAuthnRegistration,
+  verifyWebAuthnAssertion
+} = require('./security/cryptoVault');
 const { fetchBcvRate, fetchParallelRate } = require('./services/bcvService');
 const { handleBotCommand } = require('./bot/commandParser');
-const { buildDailyCheckInMessage } = require('./bot/telegramScaffold');
+const { buildDailyCheckInMessage, sendTelegramMessage } = require('./bot/telegramScaffold');
 const security = require('./security/securityStore');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -16,13 +26,72 @@ const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 const webhookHandler = require('../api/webhook');
 const cronHandler = require('../api/cron');
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
   res.end(body);
+}
+
+function parseCookies(req) {
+  const header = req && req.headers && req.headers.cookie;
+  if (!header) return {};
+  const out = {};
+  for (const part of String(header).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch (_) {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function buildSessionCookie(token, maxAgeSec = 60 * 60 * 24 * 14) {
+  const parts = [
+    `fin_session=${encodeURIComponent(token || '')}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSec}`
+  ];
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+function defaultTestGeminiKey(apiKey) {
+  return new Promise((resolve) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const req = https.get(url, { timeout: 8000 }, (resp) => {
+      let raw = '';
+      resp.on('data', (c) => { raw += c; });
+      resp.on('end', () => {
+        if (resp.statusCode === 200) return resolve({ ok: true });
+        let msg = `HTTP ${resp.statusCode}`;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.error && parsed.error.message) msg = parsed.error.message;
+        } catch (_) {}
+        resolve({ ok: false, error: msg });
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ ok: false, error: 'Tiempo de espera agotado conectando a Gemini.' });
+    });
+    req.on('error', (err) => resolve({ ok: false, error: err.message }));
+  });
 }
 
 function readJsonBody(req) {
@@ -51,27 +120,33 @@ function readJsonBody(req) {
 }
 
 function serveStatic(res, reqPath) {
-  if (reqPath === '/' || reqPath === '/index.html') {
-    if (!fs.existsSync(INDEX_HTML_PATH)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('No encontrado');
-    }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    return fs.createReadStream(INDEX_HTML_PATH).pipe(res);
-  }
-  const safePath = reqPath.replace(/^\/+/, '');
+  const safePath = (reqPath === '/' || reqPath === '/index.html')
+    ? 'index.html'
+    : reqPath.replace(/^\/+/, '');
   const fullPath = path.join(PUBLIC_DIR, safePath);
   if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath)) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('No encontrado');
   }
-  const ext = path.extname(fullPath);
-  const mime = ext === '.html' ? 'text/html; charset=utf-8'
-    : ext === '.css' ? 'text/css; charset=utf-8'
-      : ext === '.js' ? 'application/javascript; charset=utf-8'
-        : 'application/octet-stream';
-  res.writeHead(200, { 'Content-Type': mime });
-  fs.createReadStream(fullPath).pipe(res);
+  const ext = path.extname(fullPath).toLowerCase();
+  const mimeMap = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml; charset=utf-8',
+    '.ico': 'image/x-icon'
+  };
+  const mime = mimeMap[ext] || 'application/octet-stream';
+  const headers = { 'Content-Type': mime };
+  if (safePath === 'sw.js' || ext === '.webmanifest') {
+    headers['Cache-Control'] = 'no-cache';
+  }
+  const buf = fs.readFileSync(fullPath);
+  res.writeHead(200, headers);
+  return res.end(buf);
 }
 
 function buildStateResponse(state) {
@@ -103,9 +178,38 @@ function getClientIp(req) {
 function createRequestHandler(dataFilePath = null, options = {}) {
   const forceLocalFile = Boolean(dataFilePath);
   const targetPath = dataFilePath || DEFAULT_DATA_PATH;
+  const saasMode = options.saasMode !== undefined
+    ? Boolean(options.saasMode)
+    : String(process.env.SAAS_MODE || '').trim().toLowerCase() === 'true';
+
   const securityOpts = {
     forceLocal: forceLocalFile,
     securityDir: options.securityDir || (forceLocalFile ? path.dirname(targetPath) : undefined)
+  };
+  const tenantOpts = {
+    forceLocal: forceLocalFile || options.forceLocalTenants,
+    baseDir: options.saasDir || (forceLocalFile ? path.join(path.dirname(targetPath), 'saas') : undefined)
+  };
+
+  const resolveAuthSecret = () => {
+    if (options.authSecret !== undefined) return String(options.authSecret || '').trim();
+    const envSecret = (process.env.AUTH_SECRET || '').trim();
+    if (envSecret) return envSecret;
+    if (!process.env.VERCEL) return 'local-dev-auth-secret-no-prod';
+    return '';
+  };
+
+  const resolveEncryptionSecret = () => {
+    if (options.encryptionSecret !== undefined) return String(options.encryptionSecret || '').trim();
+    const envEnc = (process.env.ENCRYPTION_SECRET || process.env.AUTH_SECRET || '').trim();
+    if (envEnc) return envEnc;
+    if (!process.env.VERCEL) return 'local-dev-enc-secret-no-prod';
+    return '';
+  };
+
+  const resolveAdminPin = () => {
+    if (options.adminPin !== undefined) return String(options.adminPin || '').trim();
+    return (process.env.ADMIN_PIN || process.env.DASHBOARD_PIN || '').trim();
   };
 
   const resolvePin = () => {
@@ -114,12 +218,19 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     return (process.env.DASHBOARD_PIN || '').trim();
   };
 
-  const readState = async () => (
-    forceLocalFile ? loadLedger(targetPath) : repo.loadLedgerAsync(targetPath)
-  );
-  const writeState = async (state) => (
-    forceLocalFile ? saveLedger(state, targetPath) : repo.saveLedgerAsync(state, targetPath)
-  );
+  const readTokenFromReq = (req) => {
+    const hdrs = (req && req.headers) || {};
+    const authHdr = hdrs.authorization || hdrs.Authorization;
+    if (authHdr && String(authHdr).startsWith('Bearer ')) {
+      return String(authHdr).slice(7).trim();
+    }
+    const headerTok = hdrs['x-session-token'] || hdrs['X-Session-Token'];
+    if (headerTok) return String(headerTok).trim();
+    const cookies = parseCookies(req);
+    return cookies.fin_session || '';
+  };
+
+  const testGeminiKey = options.testGeminiKeyFn || defaultTestGeminiKey;
 
   const mutationRoutes = {
     '/api/bcv': (state, body) => engine.setBcvRate(state, body.rate, 'manual'),
@@ -155,10 +266,14 @@ function createRequestHandler(dataFilePath = null, options = {}) {
   };
 
   return async (req, res) => {
-    const reqUrl = new URL(req.url, 'http://127.0.0.1');
-    const pathname = reqUrl.pathname;
-
     try {
+      const safeRawUrl = String((req && req.url) || '/').replace(/^\/+/, '/');
+      let pathname = '/';
+      try {
+        pathname = new URL(safeRawUrl, 'http://127.0.0.1').pathname.replace(/^\/+/, '/') || '/';
+      } catch (_) {
+        pathname = safeRawUrl.split('?')[0].split('#')[0] || '/';
+      }
       if (pathname === '/api/webhook' || pathname === '/api/webhook.js') {
         return await webhookHandler(req, res);
       }
@@ -171,10 +286,490 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         return serveStatic(res, pathname);
       }
 
+      if (saasMode) {
+        const authSecret = resolveAuthSecret();
+        const encSecret = resolveEncryptionSecret();
+        const adminPin = resolveAdminPin();
+        const botUsername = (options.botUsername !== undefined ? options.botUsername : (process.env.TELEGRAM_BOT_USERNAME || '')).trim();
+        const plans = getPlanCatalog();
+
+        const sessionToken = readTokenFromReq(req);
+        const session = sessionToken && authSecret ? verifySessionToken(sessionToken, authSecret) : null;
+
+        if (req.method === 'GET' && pathname === '/api/auth/status') {
+          let user = null;
+          if (session && session.role === 'user' && session.userId) {
+            user = await tenantStore.getUserById(session.userId, tenantOpts);
+          }
+          return sendJson(res, 200, {
+            saasMode: true,
+            authenticated: Boolean(user),
+            isAdmin: Boolean(session && session.role === 'admin'),
+            user,
+            adminConfigured: Boolean(adminPin),
+            plans,
+            botUsername
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/logout') {
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookie('', 0) });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/register') {
+          const clientIp = getClientIp(req);
+          const rate = await security.checkPinRateLimit(`reg_${clientIp}`, securityOpts);
+          if (!rate.allowed) {
+            return sendJson(res, 429, { error: 'Demasiados registros seguidos. Intenta en unos minutos.', code: 'RATE_LIMITED' });
+          }
+          const body = await readJsonBody(req);
+          const user = await tenantStore.createUser({
+            name: body.name,
+            email: body.email,
+            phone: body.phone,
+            pin: body.pin,
+            planTier: 'basic',
+            planStatus: 'trial',
+            trialDays: 7,
+            starterMode: true,
+            bcvRate: Number(body.bcvRate) || 0
+          }, tenantOpts);
+          const token = signSessionToken({ userId: user.id, role: 'user' }, authSecret);
+          await security.appendSecurityLog('USER_REGISTERED', `Nuevo usuario: ${user.name} (${user.id})`, securityOpts);
+          return sendJson(res, 200, { ok: true, token, user }, {
+            'Set-Cookie': buildSessionCookie(token)
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/login') {
+          const clientIp = getClientIp(req);
+          const rate = await security.checkPinRateLimit(`login_${clientIp}`, securityOpts);
+          if (!rate.allowed) {
+            const mins = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+            return sendJson(res, 429, {
+              error: `Demasiados intentos fallidos. Espera ${mins} min.`,
+              code: 'PIN_LOCKED'
+            });
+          }
+          const body = await readJsonBody(req);
+          const user = await tenantStore.authenticateUser({
+            identifier: body.identifier,
+            pin: body.pin
+          }, tenantOpts);
+          if (!user) {
+            const failInfo = await security.recordPinFailure(`login_${clientIp}`, securityOpts);
+            if (failInfo.locked) {
+              return sendJson(res, 429, { error: 'Bloqueado 15 minutos por intentos fallidos.', code: 'PIN_LOCKED' });
+            }
+            return sendJson(res, 401, {
+              error: `Datos o clave incorrectos. Te quedan ${failInfo.remainingAttempts} intento(s).`,
+              code: 'INVALID_CREDENTIALS'
+            });
+          }
+          await security.resetPinFailures(`login_${clientIp}`, securityOpts);
+          const token = signSessionToken({ userId: user.id, role: 'user' }, authSecret);
+          return sendJson(res, 200, { ok: true, token, user }, {
+            'Set-Cookie': buildSessionCookie(token)
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/webauthn/login/options') {
+          const hdrs = (req && req.headers) || {};
+          const hostRaw = String(hdrs['x-forwarded-host'] || hdrs.host || 'localhost').split(',')[0].trim();
+          const rpId = hostRaw.split(':')[0];
+          const challenge = generateChallenge(32);
+          const challengeToken = signSessionToken({ typ: 'wa_login', challenge, rpId }, authSecret, 180);
+          return sendJson(res, 200, {
+            challenge,
+            challengeToken,
+            rpId,
+            timeout: 60000,
+            userVerification: 'preferred'
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/webauthn/login/verify') {
+          const body = await readJsonBody(req);
+          const tokenData = verifySessionToken(body.challengeToken, authSecret);
+          if (!tokenData || tokenData.typ !== 'wa_login') {
+            return sendJson(res, 400, { error: 'Desafío biométrico expirado. Intenta otra vez.', code: 'EXPIRED_CHALLENGE' });
+          }
+          const found = await tenantStore.getPasskeyOwnerAndRecord(body.credentialId, tenantOpts);
+          if (!found) {
+            return sendJson(res, 401, { error: 'Huella / dispositivo no registrado en ninguna cuenta.', code: 'PASSKEY_NOT_FOUND' });
+          }
+          const hdrs = (req && req.headers) || {};
+          const expectedOrigin = options.expectedWebAuthnOrigin !== undefined
+            ? options.expectedWebAuthnOrigin
+            : (hdrs.origin || null);
+          const check = verifyWebAuthnAssertion({
+            clientDataJSON: body.clientDataJSON,
+            authenticatorData: body.authenticatorData,
+            signature: body.signature,
+            publicKeySpki: found.passkey.publicKeySpki,
+            expectedChallenge: tokenData.challenge,
+            expectedOrigin,
+            expectedRpId: tokenData.rpId,
+            previousCounter: Number(found.passkey.counter || 0)
+          });
+          await tenantStore.updatePasskeyCounter(found.user.id, found.passkey.id, check.counter, tenantOpts);
+          const safeUser = tenantStore.sanitizeUser(found.user);
+          const token = signSessionToken({ userId: safeUser.id, role: 'user' }, authSecret);
+          return sendJson(res, 200, { ok: true, token, user: safeUser }, {
+            'Set-Cookie': buildSessionCookie(token)
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/admin/login') {
+          if (!adminPin) {
+            return sendJson(res, 503, {
+              error: 'Configura ADMIN_PIN en .env para usar el Panel Administrador.',
+              code: 'ADMIN_NOT_CONFIGURED'
+            });
+          }
+          const clientIp = getClientIp(req);
+          const rate = await security.checkPinRateLimit(`admin_${clientIp}`, securityOpts);
+          if (!rate.allowed) {
+            return sendJson(res, 429, { error: 'Acceso admin bloqueado temporalmente por intentos fallidos.', code: 'PIN_LOCKED' });
+          }
+          const body = await readJsonBody(req);
+          if (!isValidPin(adminPin, String(body.pin || ''))) {
+            const failInfo = await security.recordPinFailure(`admin_${clientIp}`, securityOpts);
+            return sendJson(res, failInfo.locked ? 429 : 401, {
+              error: failInfo.locked ? 'Bloqueado por 15 minutos.' : `Clave admin incorrecta (${failInfo.remainingAttempts} intentos restantes).`,
+              code: failInfo.locked ? 'PIN_LOCKED' : 'INVALID_PIN'
+            });
+          }
+          await security.resetPinFailures(`admin_${clientIp}`, securityOpts);
+          const token = signSessionToken({ userId: 'admin', role: 'admin' }, authSecret, 60 * 60 * 12);
+          await security.appendSecurityLog('ADMIN_LOGIN', `Sesión admin iniciada desde ${clientIp}`, securityOpts);
+          return sendJson(res, 200, { ok: true, token }, {
+            'Set-Cookie': buildSessionCookie(token, 60 * 60 * 12)
+          });
+        }
+
+        if (pathname.startsWith('/api/admin/')) {
+          if (!session || session.role !== 'admin') {
+            return sendJson(res, 403, { error: 'Se requiere sesión de administrador.', code: 'ADMIN_REQUIRED' });
+          }
+          if (req.method === 'GET' && pathname === '/api/admin/overview') {
+            const [users, payments, billingInfo] = await Promise.all([
+              tenantStore.listUsers(tenantOpts),
+              tenantStore.listPaymentRequests(tenantOpts),
+              tenantStore.getBillingSettings(tenantOpts)
+            ]);
+            return sendJson(res, 200, { users, payments, plans, botUsername, billingInfo });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/billing-settings') {
+            const body = await readJsonBody(req);
+            const billingInfo = await tenantStore.saveBillingSettings(body, tenantOpts);
+            await security.appendSecurityLog('ADMIN_BILLING_UPDATED', 'Datos de pago y WhatsApp actualizados.', securityOpts);
+            return sendJson(res, 200, { ok: true, billingInfo });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/users/create') {
+            const body = await readJsonBody(req);
+            const created = await tenantStore.createUser({
+              name: body.name,
+              email: body.email,
+              phone: body.phone,
+              pin: body.pin,
+              planTier: body.planTier || 'basic',
+              planStatus: body.activeDays > 0 ? 'active' : 'trial',
+              activeDays: Number(body.activeDays) || 0,
+              trialDays: Number(body.trialDays) || 7,
+              starterMode: true
+            }, tenantOpts);
+            await security.appendSecurityLog('ADMIN_CREATE_USER', `Cliente creado por admin: ${created.name} (${created.id})`, securityOpts);
+            return sendJson(res, 200, { ok: true, user: created });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/users/update') {
+            const body = await readJsonBody(req);
+            const updated = await tenantStore.adminUpdateUser(body.userId, {
+              planTier: body.planTier,
+              planStatus: body.planStatus,
+              addDays: body.addDays,
+              expiresAt: body.expiresAt,
+              newPin: body.newPin
+            }, tenantOpts);
+            await security.appendSecurityLog('ADMIN_UPDATE_USER', `Usuario ${updated.id} actualizado (${updated.planTier} / ${updated.planStatus})`, securityOpts);
+            return sendJson(res, 200, { ok: true, user: updated });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/payments/approve') {
+            const body = await readJsonBody(req);
+            const result = await tenantStore.approvePaymentRequest(body.requestId, {
+              adminNote: body.adminNote,
+              days: Number(body.days) || 365
+            }, tenantOpts);
+            await security.appendSecurityLog('ADMIN_PAYMENT_APPROVED', `Pago ${body.requestId} aprobado para ${result.user.id}`, securityOpts);
+            return sendJson(res, 200, { ok: true, ...result });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/payments/reject') {
+            const body = await readJsonBody(req);
+            const payment = await tenantStore.rejectPaymentRequest(body.requestId, {
+              adminNote: body.adminNote
+            }, tenantOpts);
+            return sendJson(res, 200, { ok: true, payment });
+          }
+          return sendJson(res, 404, { error: 'Ruta de administrador no encontrada.' });
+        }
+
+        // Rutas de usuario autenticado (aislamiento estricto por session.userId)
+        if (!session || session.role !== 'user' || !session.userId) {
+          return sendJson(res, 401, { error: 'Inicia sesión para continuar.', code: 'AUTH_REQUIRED' });
+        }
+
+        const rawUser = await tenantStore.getRawUserById(session.userId, tenantOpts);
+        if (!rawUser) {
+          return sendJson(res, 401, { error: 'Tu sesión expiró o la cuenta no existe.', code: 'AUTH_REQUIRED' });
+        }
+        const safeUser = tenantStore.sanitizeUser(rawUser);
+        const license = isLicenseActive(rawUser);
+
+        const readTenantState = () => tenantStore.loadUserLedger(rawUser.id, tenantOpts);
+        const writeTenantState = (next) => tenantStore.saveUserLedger(rawUser.id, next, tenantOpts);
+
+        if (req.method === 'GET' && pathname === '/api/auth/me') {
+          const billingInfo = await tenantStore.getBillingSettings(tenantOpts);
+          return sendJson(res, 200, { user: safeUser, license, plans, botUsername, billingInfo });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/security/logs') {
+          return sendJson(res, 200, { events: [] });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/backup') {
+          const state = await readTenantState();
+          const normalized = engine.normalizeLedger(state);
+          const today = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+          const body = JSON.stringify({ exportedAt: new Date().toISOString(), user: safeUser.name, state: normalized }, null, 2);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="asistente-financiero-${safeUser.id}-${today}.json"`,
+            'Cache-Control': 'no-store'
+          });
+          return res.end(body);
+        }
+
+        if (req.method === 'POST' && pathname === '/api/billing/report') {
+          const body = await readJsonBody(req);
+          const tier = normalizeTier(body.requestedTier || 'basic');
+          const planInfo = plans[tier] || plans.basic;
+          const userState = await readTenantState();
+          const bcvRate = Number(userState.bcvRate) || 0;
+          const amountUsd = Number(planInfo.annualUsd) || 7;
+          const amountBs = bcvRate > 0 ? engine.round2(amountUsd * bcvRate) : 0;
+          const payment = await tenantStore.createPaymentRequest({
+            userId: rawUser.id,
+            requestedTier: tier,
+            amountUsd,
+            amountBs,
+            bcvRate,
+            paymentMethod: body.paymentMethod,
+            reference: body.reference,
+            note: body.note
+          }, tenantOpts);
+
+          const notifyText = [
+            '💳 *Nuevo pago reportado*',
+            `• Cliente: *${safeUser.name}* (${safeUser.phone || safeUser.email})`,
+            `• Plan: *${planInfo.label}* ($${amountUsd}${amountBs > 0 ? ` / ${amountBs} Bs` : ''})`,
+            `• Método: ${payment.paymentMethod} · Ref: \`${payment.reference}\``,
+            payment.note ? `• Nota: ${payment.note}` : ''
+          ].filter(Boolean).join('\n');
+
+          try {
+            if (typeof options.notifyOwnerFn === 'function') {
+              await options.notifyOwnerFn(notifyText, payment);
+            } else {
+              const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+              const ownerChatId = (process.env.OWNER_TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
+              if (botToken && ownerChatId) {
+                await sendTelegramMessage(botToken, ownerChatId, notifyText);
+              }
+            }
+          } catch (_) {}
+
+          return sendJson(res, 200, { ok: true, payment });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/state') {
+          const [state, billingInfo] = await Promise.all([
+            readTenantState(),
+            tenantStore.getBillingSettings(tenantOpts)
+          ]);
+          return sendJson(res, 200, { ...buildStateResponse(state), user: safeUser, license, billingInfo });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/webauthn/register/options') {
+          const hdrs = (req && req.headers) || {};
+          const hostRaw = String(hdrs['x-forwarded-host'] || hdrs.host || 'localhost').split(',')[0].trim();
+          const rpId = hostRaw.split(':')[0];
+          const challenge = generateChallenge(32);
+          const challengeToken = signSessionToken({ typ: 'wa_reg', userId: rawUser.id, challenge, rpId }, authSecret, 180);
+          return sendJson(res, 200, {
+            challenge,
+            challengeToken,
+            rp: { name: 'Asistente Financiero ($ / Bs)', id: rpId },
+            user: {
+              id: Buffer.from(rawUser.id).toString('base64url'),
+              name: rawUser.phone || rawUser.email || rawUser.id,
+              displayName: rawUser.name
+            },
+            pubKeyCredParams: [
+              { type: 'public-key', alg: -7 },
+              { type: 'public-key', alg: -257 }
+            ],
+            authenticatorSelection: {
+              userVerification: 'preferred',
+              residentKey: 'preferred'
+            },
+            timeout: 60000
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/webauthn/register/verify') {
+          const body = await readJsonBody(req);
+          const tokenData = verifySessionToken(body.challengeToken, authSecret);
+          if (!tokenData || tokenData.typ !== 'wa_reg' || tokenData.userId !== rawUser.id) {
+            return sendJson(res, 400, { error: 'Desafío biométrico expirado. Intenta de nuevo.', code: 'EXPIRED_CHALLENGE' });
+          }
+          const hdrs = (req && req.headers) || {};
+          const expectedOrigin = options.expectedWebAuthnOrigin !== undefined
+            ? options.expectedWebAuthnOrigin
+            : (hdrs.origin || null);
+          const verified = verifyWebAuthnRegistration({
+            clientDataJSON: body.clientDataJSON,
+            publicKeySpki: body.publicKeySpki,
+            credentialId: body.credentialId,
+            expectedChallenge: tokenData.challenge,
+            expectedOrigin
+          });
+          const updated = await tenantStore.addUserPasskey(rawUser.id, {
+            credentialId: verified.credentialId,
+            publicKeySpki: verified.publicKeySpki,
+            label: body.label || 'Huella / Face ID'
+          }, tenantOpts);
+          return sendJson(res, 200, { ok: true, user: updated });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/webauthn/delete') {
+          const body = await readJsonBody(req);
+          const updated = await tenantStore.removeUserPasskey(rawUser.id, body.credentialId, tenantOpts);
+          return sendJson(res, 200, { ok: true, user: updated });
+        }
+
+        if (!license.active) {
+          return sendJson(res, 403, {
+            error: 'Tu suscripción venció o está suspendida. Reporta tu pago o contacta al administrador para reactivarla.',
+            code: license.reason || 'LICENSE_EXPIRED'
+          });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/user/telegram/regenerate') {
+          const updated = await tenantStore.regenerateLinkCode(rawUser.id, tenantOpts);
+          return sendJson(res, 200, { ok: true, user: updated });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/user/telegram/unlink') {
+          const body = await readJsonBody(req);
+          const updated = await tenantStore.unlinkTelegramChat(rawUser.id, body.chatId, tenantOpts);
+          return sendJson(res, 200, { ok: true, user: updated });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/user/gemini') {
+          const body = await readJsonBody(req);
+          const wantsSave = Boolean(String(body.apiKey || '').trim());
+          if (wantsSave && normalizeTier(rawUser.planTier) !== 'pro_byok') {
+            return sendJson(res, 403, {
+              error: 'Para usar tu propia API Key de Gemini primero activa o solicita el Plan Pro (Tu API Gemini).',
+              code: 'PLAN_PRO_REQUIRED'
+            });
+          }
+          const updated = await tenantStore.setUserGeminiKey(rawUser.id, body.apiKey || '', encSecret, tenantOpts);
+          return sendJson(res, 200, { ok: true, user: updated });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/user/gemini/test') {
+          const userKey = tenantStore.decryptUserGeminiKey(rawUser, encSecret);
+          if (!userKey) {
+            return sendJson(res, 400, { error: 'No tienes ninguna API Key de Gemini guardada.', code: 'MISSING_KEY' });
+          }
+          const result = await testGeminiKey(userKey);
+          if (!result.ok) {
+            return sendJson(res, 400, { error: `La clave de Gemini falló: ${result.error}`, code: 'INVALID_GEMINI_KEY' });
+          }
+          return sendJson(res, 200, { ok: true, message: 'Tu API Key de Gemini responde correctamente.' });
+        }
+
+        if (req.method === 'GET' && pathname === '/api/bot/checkin') {
+          const state = await readTenantState();
+          return sendJson(res, 200, { message: buildDailyCheckInMessage(state) });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/bcv/sync') {
+          const result = await fetchBcvRate();
+          if (!result.ok) {
+            return sendJson(res, 502, {
+              error: `No se pudo consultar la API del BCV (${result.error}). Puedes ingresarla manualmente.`,
+              code: 'BCV_API_UNAVAILABLE'
+            });
+          }
+          const current = await readTenantState();
+          const next = engine.setBcvRate(current, result.rate, result.source);
+          await writeTenantState(next);
+          return sendJson(res, 200, buildStateResponse(next));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/parallel/sync') {
+          const result = await fetchParallelRate();
+          if (!result.ok) {
+            return sendJson(res, 502, {
+              error: `No se pudo consultar la tasa paralela (${result.error}). Puedes ingresarla manualmente.`,
+              code: 'PARALLEL_API_UNAVAILABLE'
+            });
+          }
+          const current = await readTenantState();
+          const next = engine.setParallelRate(current, result.rate, result.source);
+          await writeTenantState(next);
+          return sendJson(res, 200, buildStateResponse(next));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/bot/command') {
+          const body = await readJsonBody(req);
+          const current = await readTenantState();
+          const { state: next, reply } = handleBotCommand(current, body.text);
+          if (next !== current) {
+            await writeTenantState(next);
+          }
+          return sendJson(res, 200, {
+            reply,
+            ...buildStateResponse(next)
+          });
+        }
+
+        if (req.method === 'POST' && mutationRoutes[pathname]) {
+          const body = await readJsonBody(req);
+          const current = await readTenantState();
+          const next = mutationRoutes[pathname](current, body);
+          await writeTenantState(next);
+          return sendJson(res, 200, buildStateResponse(next));
+        }
+
+        return sendJson(res, 404, { error: 'Ruta no encontrada' });
+      }
+
+      // Modo clásico monousuario (retrocompatible)
+      const readState = async () => (
+        forceLocalFile ? loadLedger(targetPath) : repo.loadLedgerAsync(targetPath)
+      );
+      const writeState = async (state) => (
+        forceLocalFile ? saveLedger(state, targetPath) : repo.saveLedgerAsync(state, targetPath)
+      );
+
       const activePin = resolvePin();
 
       if (req.method === 'GET' && pathname === '/api/auth/status') {
-        return sendJson(res, 200, { pinRequired: Boolean(activePin) });
+        return sendJson(res, 200, { saasMode: false, pinRequired: Boolean(activePin) });
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/check') {

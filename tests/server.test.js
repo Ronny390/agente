@@ -212,6 +212,10 @@ async function run() {
     assert.strictEqual(modRes.status, 200);
     assert.strictEqual(JSON.parse(modRes.raw).summary.modulesConfig.creditLabel, 'Créditos y Tarjetas');
 
+    // Doble slash en URL (ej. //#admin) no debe lanzar ERR_INVALID_URL
+    const doubleSlashRes = await invoke(handler, 'GET', '//');
+    assert.strictEqual(doubleSlashRes.status, 200);
+
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {

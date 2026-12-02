@@ -8,7 +8,7 @@
     "start": "node src/server.js",
     "bot": "node src/bot/runPolling.js",
     "webhook:set": "node src/bot/setupWebhook.js",
-    "test": "node tests/financeEngine.test.js && node tests/server.test.js && node tests/phase2.test.js"
+    "test": "node tests/financeEngine.test.js && node tests/server.test.js && node tests/phase2.test.js && node tests/saas.test.js"
   },
   "engines": {
     "node": ">=16.0.0"

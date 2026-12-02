@@ -254,6 +254,42 @@ async function deleteDocument(creds, collection, docId, { requireExisting = true
   return true;
 }
 
+async function listDocuments(creds, collection, pageSize = 100) {
+  const token = await getAccessToken(creds);
+  const safeCol = encodeURIComponent(collection);
+  const out = [];
+  let pageToken = '';
+  let pages = 0;
+
+  do {
+    const query = pageToken
+      ? `?pageSize=${encodeURIComponent(pageSize)}&pageToken=${encodeURIComponent(pageToken)}`
+      : `?pageSize=${encodeURIComponent(pageSize)}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(creds.projectId)}/databases/(default)/documents/${safeCol}${query}`;
+    const res = await httpsJsonRequest(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.statusCode === 404) return [];
+    if (res.statusCode !== 200) {
+      throw new Error(`Error listando Firestore (${collection}): HTTP ${res.statusCode}`);
+    }
+    const docs = (res.data && Array.isArray(res.data.documents)) ? res.data.documents : [];
+    for (const d of docs) {
+      const decoded = decodeDocument(d);
+      if (decoded) {
+        const nameParts = String(d.name || '').split('/');
+        decoded._docId = nameParts[nameParts.length - 1] || '';
+        out.push(decoded);
+      }
+    }
+    pageToken = (res.data && res.data.nextPageToken) || '';
+    pages += 1;
+  } while (pageToken && pages < 10);
+
+  return out;
+}
+
 module.exports = {
   loadFirebaseCredentials,
   toFirestoreValue,
@@ -262,5 +298,6 @@ module.exports = {
   decodeDocument,
   getDocument,
   setDocument,
-  deleteDocument
+  deleteDocument,
+  listDocuments
 };

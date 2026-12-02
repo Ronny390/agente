@@ -1,0 +1,421 @@
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { PassThrough } = require('stream');
+
+const {
+  hashPassword,
+  verifyPassword,
+  encryptSecret,
+  decryptSecret,
+  signSessionToken,
+  verifySessionToken
+} = require('../src/security/cryptoVault');
+const tenantStore = require('../src/storage/tenantStore');
+const { createRequestHandler } = require('../src/server');
+const { processTelegramUpdate } = require('../src/bot/updateProcessor');
+const cronHandler = require('../api/cron');
+
+function invoke(handler, method, reqPath, body = null, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = new PassThrough();
+    req.method = method;
+    req.url = reqPath;
+    req.headers = { ...headers };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    if (body !== null) {
+      const json = JSON.stringify(body);
+      req.headers['content-type'] = 'application/json';
+      req.end(json);
+    } else {
+      req.end();
+    }
+
+    const chunks = [];
+    const resHeaders = {};
+    const res = {
+      statusCode: 200,
+      setHeader(k, v) { resHeaders[String(k).toLowerCase()] = v; },
+      writeHead(code, hdrs = {}) {
+        this.statusCode = code;
+        for (const [k, v] of Object.entries(hdrs)) {
+          resHeaders[String(k).toLowerCase()] = v;
+        }
+      },
+      end(chunk) {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        resolve({
+          status: this.statusCode,
+          headers: resHeaders,
+          raw: Buffer.concat(chunks).toString('utf8')
+        });
+      }
+    };
+    Promise.resolve(handler(req, res)).catch(reject);
+  });
+}
+
+async function run() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fin-saas-test-'));
+  const saasDir = path.join(tmpDir, 'saas');
+  const secDir = path.join(tmpDir, 'sec');
+  const authSecret = 'test-auth-secret-32-chars-minimum';
+  const encSecret = 'test-enc-secret-32-chars-minimum';
+  const adminPin = 'Admin9988!';
+  const tenantOpts = { forceLocal: true, baseDir: saasDir };
+
+  try {
+    // 1. Criptografía: scrypt (exige símbolo especial), AES-256-GCM y tokens HMAC
+    assert.throws(() => hashPassword('123456'), { code: 'WEAK_PIN' });
+    assert.throws(() => hashPassword('Ab*1'), { code: 'WEAK_PIN' });
+    const hashed = hashPassword('Clave*1234');
+    assert.ok(verifyPassword('Clave*1234', hashed));
+    assert.strictEqual(verifyPassword('MalaClave*', hashed), false);
+
+    const encKey = encryptSecret('AIzaSyTestSecretKey1234567890', encSecret);
+    assert.ok(!encKey.includes('AIzaSyTestSecretKey1234567890'));
+    assert.strictEqual(decryptSecret(encKey, encSecret), 'AIzaSyTestSecretKey1234567890');
+
+    const tok = signSessionToken({ userId: 'usr_1', role: 'user' }, authSecret, 3600);
+    const verifiedTok = verifySessionToken(tok, authSecret);
+    assert.strictEqual(verifiedTok.userId, 'usr_1');
+    assert.strictEqual(verifySessionToken(tok, 'wrong-secret'), null);
+    console.log('✅ Criptografía (scrypt, AES-256-GCM y sesiones HMAC) pasó');
+
+    const ownerNotifs = [];
+    const handler = createRequestHandler(null, {
+      saasMode: true,
+      forceLocalTenants: true,
+      saasDir,
+      securityDir: secDir,
+      authSecret,
+      encryptionSecret: encSecret,
+      adminPin,
+      notifyOwnerFn: async (text, payment) => { ownerNotifs.push({ text, payment }); },
+      testGeminiKeyFn: async (k) => (k.startsWith('AIzaSyValid') ? { ok: true } : { ok: false, error: 'Invalid' })
+    });
+
+    // 2. Registro (bloquea claves débiles sin símbolo) e aislamiento total entre Usuario A y Usuario B
+    const weakReg = await invoke(handler, 'POST', '/api/auth/register', {
+      name: 'Debil',
+      phone: '04140000001',
+      pin: '123456'
+    });
+    assert.strictEqual(weakReg.status, 400);
+
+    const regA = await invoke(handler, 'POST', '/api/auth/register', {
+      name: 'Alexly',
+      phone: '04141112233',
+      pin: 'Alex*1122'
+    });
+    assert.strictEqual(regA.status, 200);
+    const dataA = JSON.parse(regA.raw);
+    assert.strictEqual(dataA.user.planTier, 'basic');
+    assert.strictEqual(dataA.user.planStatus, 'trial');
+
+    const regB = await invoke(handler, 'POST', '/api/auth/register', {
+      name: 'Carlos',
+      phone: '04129998877',
+      pin: 'Carl+3344'
+    });
+    assert.strictEqual(regB.status, 200);
+    const dataB = JSON.parse(regB.raw);
+
+    const authHeadersA = { Authorization: `Bearer ${dataA.token}` };
+    const authHeadersB = { Authorization: `Bearer ${dataB.token}` };
+
+    // Usuario A fija saldo y registra gasto; Usuario B no debe ver nada de A
+    await invoke(handler, 'POST', '/api/accounts/balance', { accountId: 'efectivo_usd', balance: 100 }, authHeadersA);
+    await invoke(handler, 'POST', '/api/expense', {
+      accountId: 'efectivo_usd',
+      amount: 25,
+      inputCurrency: 'USD',
+      category: 'Comida',
+      description: 'Compra A'
+    }, authHeadersA);
+
+    const stateARes = JSON.parse((await invoke(handler, 'GET', '/api/state', null, authHeadersA)).raw);
+    const stateBRes = JSON.parse((await invoke(handler, 'GET', '/api/state', null, authHeadersB)).raw);
+    assert.strictEqual(stateARes.summary.totalUsdCash, 75);
+    assert.strictEqual(stateBRes.summary.totalUsdCash, 0);
+    assert.strictEqual(stateBRes.state.accounts.length, 2); // starterMode: solo Efectivo $ y BDV
+    assert.strictEqual(stateBRes.summary.planningConfig.enabled, false);
+
+    // Usuario normal no puede entrar al Panel Admin ni usar ruta BYOK estando en Básico
+    const userTryAdmin = await invoke(handler, 'GET', '/api/admin/overview', null, authHeadersA);
+    assert.strictEqual(userTryAdmin.status, 403);
+    const basicTryKey = await invoke(handler, 'POST', '/api/user/gemini', { apiKey: 'AIzaSyValidKeyForAlexly12345' }, authHeadersA);
+    assert.strictEqual(basicTryKey.status, 403);
+    console.log('✅ Aislamiento multiusuario web y bloqueo de privilegios pasaron');
+
+    // 3. Reporte de pago + Panel Admin aprueba (+1 año) y desbloquea BYOK cifrado
+    const payRes = await invoke(handler, 'POST', '/api/billing/report', {
+      requestedTier: 'pro_byok',
+      paymentMethod: 'Pago Móvil',
+      reference: '884411',
+      note: 'Pago anual Alexly'
+    }, authHeadersA);
+    assert.strictEqual(payRes.status, 200);
+    const paymentId = JSON.parse(payRes.raw).payment.id;
+
+    const admLoginRes = await invoke(handler, 'POST', '/api/admin/login', { pin: adminPin });
+    assert.strictEqual(admLoginRes.status, 200);
+    const admHeaders = { Authorization: `Bearer ${JSON.parse(admLoginRes.raw).token}` };
+
+    const overviewRes = JSON.parse((await invoke(handler, 'GET', '/api/admin/overview', null, admHeaders)).raw);
+    assert.strictEqual(overviewRes.users.length, 2);
+    assert.strictEqual(overviewRes.payments[0].reference, '884411');
+
+    const approveRes = await invoke(handler, 'POST', '/api/admin/payments/approve', { requestId: paymentId, days: 365 }, admHeaders);
+    assert.strictEqual(approveRes.status, 200);
+    const approvedUserA = JSON.parse(approveRes.raw).user;
+    assert.strictEqual(approvedUserA.planTier, 'pro_byok');
+    assert.strictEqual(approvedUserA.planStatus, 'active');
+
+    // Ahora A sí puede guardar y probar su API key de Gemini (sin exponer texto plano al frontend)
+    const saveKeyRes = await invoke(handler, 'POST', '/api/user/gemini', { apiKey: 'AIzaSyValidKeyForAlexly12345' }, authHeadersA);
+    assert.strictEqual(saveKeyRes.status, 200);
+    const savedA = JSON.parse(saveKeyRes.raw).user;
+    assert.strictEqual(savedA.hasGeminiKey, true);
+    assert.strictEqual(savedA.geminiKeyMask, '••••2345');
+    assert.ok(!saveKeyRes.raw.includes('AIzaSyValidKeyForAlexly12345'));
+
+    const testKeyRes = await invoke(handler, 'POST', '/api/user/gemini/test', {}, authHeadersA);
+    assert.strictEqual(testKeyRes.status, 200);
+    console.log('✅ Panel Admin, aprobación anual y cifrado BYOK de Gemini pasaron');
+
+    // 4. Bot Telegram Multi-Tenant: /vincular, límites Básico/Pro, no-fallback BYOK y aislamiento de borradores
+    const sentMsgs = [];
+    const editedMsgs = [];
+    const geminiCalls = [];
+    const botDeps = {
+      tenantStore,
+      fetchBcvRate: async () => ({ ok: true, rate: 50, source: 'mock' }),
+      sendMessage: async (_tok, chatId, text, opts) => { sentMsgs.push({ chatId, text, opts }); return { ok: true }; },
+      editMessage: async (_tok, chatId, msgId, text, opts) => { editedMsgs.push({ chatId, msgId, text, opts }); return { ok: true }; },
+      answerCallbackQuery: async () => ({ ok: true }),
+      downloadFile: async () => ({ buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' }),
+      interpretMessage: async ({ apiKey, text }) => {
+        geminiCalls.push({ apiKey, text });
+        if (apiKey === 'FAIL_ME_KEY') throw new Error('Quota exceeded on user key');
+        return {
+          action: 'expense',
+          amount: 10,
+          inputCurrency: 'USD',
+          accountId: 'efectivo_usd',
+          category: 'Comida',
+          description: 'Almuerzo'
+        };
+      }
+    };
+    const botCfg = {
+      botToken: 'bot-tok',
+      multiTenant: true,
+      tenantOpts,
+      geminiApiKey: 'OWNER_MASTER_KEY',
+      encryptionSecret: encSecret,
+      dailyAiLimit: 2
+    };
+
+    // Chat sin vincular no toca datos ni gasta Gemini
+    const unlinkedRes = await processTelegramUpdate(
+      { message: { chat: { id: 5001 }, text: 'gaste 10$ comida' } },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(unlinkedRes.unlinked, true);
+    assert.strictEqual(geminiCalls.length, 0);
+
+    // Chat 5001 se vincula a A (pro_byok); Chat 5002 se vincula a B (basic)
+    const linkARes = await processTelegramUpdate(
+      { message: { chat: { id: 5001 }, text: `/vincular ${dataA.user.linkCode}` } },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(linkARes.linkedUserId, dataA.user.id);
+
+    const linkBRes = await processTelegramUpdate(
+      { message: { chat: { id: 5002 }, text: `/vincular ${dataB.user.linkCode}` } },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(linkBRes.linkedUserId, dataB.user.id);
+
+    // B en Plan Básico: comandos /saldo funcionan, pero frase libre IA NO gasta la clave del dueño
+    const basicAiBlocked = await processTelegramUpdate(
+      { message: { chat: { id: 5002 }, text: 'ayer gasté 5 dólares en café' } },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(basicAiBlocked.aiBlocked, 'PLAN_BASIC_NO_AI');
+    assert.strictEqual(geminiCalls.length, 0);
+
+    // A en Pro BYOK usa SU propia clave ('AIzaSyValidKeyForAlexly12345'), jamás 'OWNER_MASTER_KEY'
+    const draftARes = await processTelegramUpdate(
+      { message: { chat: { id: 5001 }, text: 'gasté 10 dólares en almuerzo' } },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(geminiCalls.length, 1);
+    assert.strictEqual(geminiCalls[0].apiKey, 'AIzaSyValidKeyForAlexly12345');
+    assert.ok(draftARes.draft && draftARes.draft.userId === dataA.user.id);
+
+    // B intenta confirmar el borrador de A -> bloqueado por aislamiento
+    const crossConfirm = await processTelegramUpdate(
+      {
+        callback_query: {
+          id: 'cb_cross',
+          data: `draft:confirm:${draftARes.draft.id}`,
+          message: { chat: { id: 5002 }, message_id: 99 }
+        }
+      },
+      botCfg,
+      botDeps
+    );
+    assert.strictEqual(crossConfirm.ignored, true);
+    assert.strictEqual(crossConfirm.reason, 'CROSS_TENANT_DRAFT_BLOCKED');
+
+    // B pasa a pro_managed con límite 2/día: 2 análisis pasan, el 3ro queda bloqueado por cuota
+    await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: dataB.user.id,
+      planTier: 'pro_managed',
+      planStatus: 'active',
+      addDays: 30
+    }, admHeaders);
+
+    await processTelegramUpdate({ message: { chat: { id: 5002 }, text: 'gaste 5$ pan' } }, botCfg, botDeps);
+    await processTelegramUpdate({ message: { chat: { id: 5002 }, text: 'gaste 3$ agua' } }, botCfg, botDeps);
+    const quotaBlocked = await processTelegramUpdate({ message: { chat: { id: 5002 }, text: 'gaste 2$ te' } }, botCfg, botDeps);
+    assert.strictEqual(quotaBlocked.aiBlocked, 'DAILY_AI_QUOTA_REACHED');
+
+    // Suspender a B bloquea tanto API web (excepto backup/billing) como bot Telegram
+    await invoke(handler, 'POST', '/api/admin/users/update', { userId: dataB.user.id, planStatus: 'suspended' }, admHeaders);
+    const suspendedMut = await invoke(handler, 'POST', '/api/bcv', { rate: 60 }, authHeadersB);
+    assert.strictEqual(suspendedMut.status, 403);
+    const suspendedBackup = await invoke(handler, 'GET', '/api/backup', null, authHeadersB);
+    assert.strictEqual(suspendedBackup.status, 200);
+    const suspendedBot = await processTelegramUpdate({ message: { chat: { id: 5002 }, text: '/saldo' } }, botCfg, botDeps);
+    assert.strictEqual(suspendedBot.licenseExpired, true);
+    console.log('✅ Bot multi-tenant (/vincular, BYOK, cuota Pro, suspensión y bloqueo cruzado) pasó');
+
+    // 5. Cron diario multiusuario envía check-in solo a usuarios activos vinculados (A sí, B suspendido no)
+    const cronSent = [];
+    process.env.TELEGRAM_BOT_TOKEN = 'bot-tok';
+    delete process.env.CRON_SECRET;
+    await new Promise((resolve) => {
+      const req = { method: 'GET', headers: {} };
+      const res = {
+        statusCode: 200,
+        setHeader() {},
+        end(raw) { resolve(JSON.parse(raw)); }
+      };
+      cronHandler(req, res, {
+        multiTenant: true,
+        tenantStore,
+        tenantOpts,
+        fetchBcvRate: async () => ({ ok: true, rate: 95, source: 'mock-bcv' }),
+        fetchParallelRate: async () => ({ ok: false }),
+        sendTelegramMessage: async (_t, cid, msg) => { cronSent.push({ cid, msg }); return { ok: true }; }
+      }).catch(assert.fail);
+    });
+    assert.strictEqual(cronSent.length, 1);
+    assert.strictEqual(cronSent[0].cid, '5001');
+    const updatedAState = await tenantStore.loadUserLedger(dataA.user.id, tenantOpts);
+    assert.strictEqual(updatedAState.bcvRate, 95);
+    console.log('✅ Cron diario multiusuario sincroniza tasa y notifica solo a clientes activos');
+
+    // 6. Admin configura datos de cobro (Telegram/Pago Móvil) y cliente los recibe + aviso al dueño + PWA
+    assert.strictEqual(ownerNotifs.length, 1);
+    assert.ok(ownerNotifs[0].text.includes('884411'));
+
+    const saveBillRes = await invoke(handler, 'POST', '/api/admin/billing-settings', {
+      telegramHandle: '@dueno_demo',
+      whatsapp: '584141234567',
+      pagoMovil: 'BDV V-12345678 04141234567',
+      binance: 'pagos@demo.com'
+    }, admHeaders);
+    assert.strictEqual(saveBillRes.status, 200);
+    const meWithBilling = JSON.parse((await invoke(handler, 'GET', '/api/auth/me', null, authHeadersA)).raw);
+    assert.strictEqual(meWithBilling.billingInfo.telegramHandle, 'dueno_demo');
+    assert.strictEqual(meWithBilling.billingInfo.whatsapp, '584141234567');
+    assert.strictEqual(meWithBilling.billingInfo.pagoMovil, 'BDV V-12345678 04141234567');
+
+    const manifestRes = await invoke(handler, 'GET', '/manifest.webmanifest');
+    assert.strictEqual(manifestRes.status, 200);
+    assert.ok(manifestRes.headers['content-type'].includes('manifest'));
+    const swRes = await invoke(handler, 'GET', '/sw.js');
+    assert.strictEqual(swRes.status, 200);
+    const iconRes = await invoke(handler, 'GET', '/icon-192.png');
+    assert.strictEqual(iconRes.status, 200);
+    assert.strictEqual(iconRes.headers['content-type'], 'image/png');
+
+    // 7. Biometría WebAuthn (registro + verificación criptográfica real ES256)
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const spkiB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+    const regOpts = JSON.parse((await invoke(
+      handler,
+      'POST',
+      '/api/auth/webauthn/register/options',
+      {},
+      { ...authHeadersA, host: 'localhost:3000' }
+    )).raw);
+    const regClientData = Buffer.from(JSON.stringify({
+      type: 'webauthn.create',
+      challenge: regOpts.challenge,
+      origin: 'http://localhost:3000'
+    })).toString('base64url');
+    const regVerify = await invoke(handler, 'POST', '/api/auth/webauthn/register/verify', {
+      challengeToken: regOpts.challengeToken,
+      credentialId: 'cred_demo_1',
+      clientDataJSON: regClientData,
+      publicKeySpki: spkiB64,
+      label: 'Teléfono Demo'
+    }, { ...authHeadersA, origin: 'http://localhost:3000' });
+    assert.strictEqual(regVerify.status, 200);
+    assert.strictEqual(JSON.parse(regVerify.raw).user.passkeys.length, 1);
+
+    const loginOpts = JSON.parse((await invoke(
+      handler,
+      'POST',
+      '/api/auth/webauthn/login/options',
+      {},
+      { host: 'localhost:3000' }
+    )).raw);
+    const loginClientDataBuf = Buffer.from(JSON.stringify({
+      type: 'webauthn.get',
+      challenge: loginOpts.challenge,
+      origin: 'http://localhost:3000'
+    }));
+    const rpHash = crypto.createHash('sha256').update('localhost').digest();
+    const authDataBuf = Buffer.concat([rpHash, Buffer.from([0x05, 0, 0, 0, 1])]);
+    const signedBuf = Buffer.concat([authDataBuf, crypto.createHash('sha256').update(loginClientDataBuf).digest()]);
+    const sigBuf = crypto.sign('sha256', signedBuf, privateKey);
+    const loginBio = await invoke(handler, 'POST', '/api/auth/webauthn/login/verify', {
+      challengeToken: loginOpts.challengeToken,
+      credentialId: 'cred_demo_1',
+      clientDataJSON: loginClientDataBuf.toString('base64url'),
+      authenticatorData: authDataBuf.toString('base64url'),
+      signature: sigBuf.toString('base64url')
+    }, { origin: 'http://localhost:3000' });
+    assert.strictEqual(loginBio.status, 200);
+    assert.strictEqual(JSON.parse(loginBio.raw).user.id, dataA.user.id);
+    console.log('✅ Datos de cobro/WhatsApp y autenticación biométrica WebAuthn pasaron');
+
+    // 8. Rate limiting en login protege contra fuerza bruta
+    for (let i = 0; i < 5; i += 1) {
+      await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Mala*0000' });
+    }
+    const lockedRes = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Alex*1122' });
+    assert.strictEqual(lockedRes.status, 429);
+    console.log('✅ Rate limit anti-fuerza bruta en login multiusuario pasó');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+run().catch((err) => {
+  console.error('❌ Falló tests/saas.test.js:', err);
+  process.exit(1);
+});
