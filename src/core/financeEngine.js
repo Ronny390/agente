@@ -734,6 +734,11 @@ function payCasheaInstallment(state, { debtId, installmentId, accountId, date })
     bcvRateUsed: conv.bcvRateUsed,
     category: 'Cuotas Cashea',
     description: `Cuota #${installment.number} Cashea: ${debt.description}`,
+    meta: {
+      debtId: debt.id,
+      installmentId: installment.id,
+      installmentNumber: installment.number
+    },
     createdAt: new Date().toISOString()
   });
 
@@ -1274,6 +1279,54 @@ function getFinancialProjection(state, referenceDate = null) {
   };
 }
 
+/**
+ * Restaura a pendiente una cuota Cashea al anular su movimiento de pago (por meta o descripción).
+ */
+function revertCasheaInstallmentFromTx(next, tx) {
+  const debts = next.casheaDebts || [];
+  let targetDebt = null;
+  let targetInst = null;
+
+  if (tx.meta && tx.meta.debtId && tx.meta.installmentId) {
+    targetDebt = debts.find(d => d.id === tx.meta.debtId) || null;
+    if (targetDebt) {
+      targetInst = (targetDebt.installments || []).find(q => q.id === tx.meta.installmentId) || null;
+    }
+  }
+
+  if (!targetInst) {
+    const match = /^Cuota #(\d+) Cashea:\s*(.+)$/i.exec(String(tx.description || '').trim());
+    if (match) {
+      const num = parseInt(match[1], 10);
+      const storeKey = normalizeCasheaStoreKey(match[2]);
+      const txUsd = round2(tx.amountUsd);
+      const candidates = [];
+
+      for (const debt of debts) {
+        if (normalizeCasheaStoreKey(debt.description) !== storeKey) continue;
+        for (const q of debt.installments || []) {
+          if (q.status === 'paid' && Number(q.number) === num) {
+            const score = (round2(q.amountUsd) === txUsd ? 2 : 0) + (q.paidAt === tx.date ? 1 : 0);
+            candidates.push({ debt, q, score });
+          }
+        }
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => b.score - a.score);
+        targetDebt = candidates[0].debt;
+        targetInst = candidates[0].q;
+      }
+    }
+  }
+
+  if (targetDebt && targetInst) {
+    targetInst.status = 'pending';
+    targetInst.paidAt = null;
+    targetDebt.status = (targetDebt.installments || []).every(q => q.status === 'paid') ? 'paid' : 'active';
+  }
+}
+
 function deleteTransaction(state, transactionId) {
   const next = cloneState(state);
   const idx = (next.transactions || []).findIndex(t => t.id === transactionId);
@@ -1291,12 +1344,13 @@ function deleteTransaction(state, transactionId) {
     'chpa_investment',
     'reconcile_loss',
     'reconcile_gain',
-    'balance_adjustment'
+    'balance_adjustment',
+    'cashea_payment'
   ]);
 
   if (!reversibleTypes.has(tx.type)) {
     const err = new Error(
-      'Este movimiento pertenece a Cashea o un Préstamo con historial propio; no se puede borrar directo para evitar descuadres.'
+      'Este movimiento pertenece a un Préstamo con historial propio; no se puede borrar directo para evitar descuadres.'
     );
     err.code = 'REVERT_NOT_SUPPORTED';
     throw err;
@@ -1313,6 +1367,10 @@ function deleteTransaction(state, transactionId) {
   }
 
   account.balance = reversedBalance;
+
+  if (tx.type === 'cashea_payment') {
+    revertCasheaInstallmentFromTx(next, tx);
+  }
 
   if (tx.type === 'expense' && tx.meta && tx.meta.houseDeductedUsd > 0) {
     next.houseReservedUsd = round2(next.houseReservedUsd + tx.meta.houseDeductedUsd);

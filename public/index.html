@@ -227,6 +227,20 @@
     </div>
   </div>
 
+  <div id="casheaPayModal" class="pin-overlay" onclick="if(event.target===this) closeCasheaPayModal()">
+    <div class="pin-card" style="max-width: 400px;">
+      <h2 style="margin-top:0; font-size:1.15rem;">💳 Pagar cuota Cashea</h2>
+      <div id="casheaPayInfo" class="subtitle" style="margin-bottom:12px;"></div>
+      <label for="casheaPayAccount">¿Desde qué cuenta deseas pagar?</label>
+      <select id="casheaPayAccount" style="width:100%; margin-bottom:10px;" onchange="updateCasheaPayPreview()"></select>
+      <div id="casheaPayPreview" class="subtitle" style="font-size:0.84rem; margin-bottom:14px; min-height:20px;"></div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="secondary" style="flex:1;" onclick="closeCasheaPayModal()">Cancelar</button>
+        <button type="button" id="casheaPayConfirmBtn" style="flex:1;" onclick="confirmPayCashea()" disabled>Confirmar pago</button>
+      </div>
+    </div>
+  </div>
+
   <div class="container">
     <header>
       <div>
@@ -899,7 +913,8 @@
 
       const reversible = new Set([
         'expense', 'income', 'chpa_income', 'chpa_investment',
-        'reconcile_loss', 'reconcile_gain', 'balance_adjustment'
+        'reconcile_loss', 'reconcile_gain', 'balance_adjustment',
+        'cashea_payment'
       ]);
 
       const filtered = (state.transactions || []).filter(t => {
@@ -987,7 +1002,7 @@
                 <td>${escHtml(q.debtDescription)} (#${q.number})</td>
                 <td>${formatDateVE(q.dueDate)}</td>
                 <td>$${fmtNum(q.amountUsd)}</td>
-                <td><button class="small" onclick="payCashea('${escHtml(q.debtId)}','${escHtml(q.installmentId)}')">Pagar</button></td>
+                <td><button class="small" onclick="openCasheaPayModal('${escHtml(q.debtId)}','${escHtml(q.installmentId)}')">Pagar</button></td>
               </tr>
             `).join('')
           }</table>`;
@@ -1100,7 +1115,7 @@
 
     let actionInFlight = false;
     async function runAction(url, body, okMsg, clearIds = []) {
-      if (actionInFlight) return;
+      if (actionInFlight) return false;
       actionInFlight = true;
       const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
       const prevText = activeBtn ? activeBtn.textContent : null;
@@ -1117,8 +1132,10 @@
         render(data);
         updateConversionPreview();
         if (okMsg) showToast(okMsg, 'success');
+        return true;
       } catch (err) {
         showToast(err.message, 'error');
+        return false;
       } finally {
         if (activeBtn) {
           activeBtn.disabled = prevDisabled;
@@ -1204,7 +1221,11 @@
       }, 'Cuenta conciliada con tu banco.', ['adjBalance']);
     }
     function deleteTx(transactionId) {
-      if (!confirm('¿Anular este movimiento y devolver su monto a la cuenta?')) return;
+      const tx = currentData && (currentData.state.transactions || []).find(t => t.id === transactionId);
+      const msg = tx && tx.type === 'cashea_payment'
+        ? '¿Anular este pago de cuota Cashea? Se devolverá el monto a la cuenta y la cuota volverá a quedar pendiente.'
+        : '¿Anular este movimiento y devolver su monto a la cuenta?';
+      if (!confirm(msg)) return;
       runAction('/api/transactions/delete', { transactionId }, 'Movimiento anulado y saldo revertido.');
     }
     function submitExpense() {
@@ -1240,9 +1261,104 @@
         firstDueDate: document.getElementById('casFirstDate').value || undefined
       }, 'Compra Cashea registrada.', ['casDesc', 'casTotal', 'casDown', 'casFirstDate']);
     }
-    function payCashea(debtId, installmentId) {
-      const accountId = document.getElementById('adjAccount').value;
-      runAction('/api/cashea/pay', { debtId, installmentId, accountId }, 'Cuota Cashea pagada.');
+    let pendingCasheaPayTarget = null;
+    function openCasheaPayModal(debtId, installmentId) {
+      if (!currentData) return;
+      const quota = (currentData.summary.pendingInstallments || []).find(
+        q => q.debtId === debtId && q.installmentId === installmentId
+      );
+      if (!quota) {
+        showToast('No se encontró esa cuota pendiente.', 'error');
+        return;
+      }
+      pendingCasheaPayTarget = quota;
+      const rate = currentData.summary.bcvRate || 0;
+      const eqBs = rate > 0 ? ` (~${fmtNum(quota.amountUsd * rate)} Bs)` : '';
+      document.getElementById('casheaPayInfo').innerHTML =
+        `<strong>${escHtml(quota.debtDescription)}</strong> · Cuota #${quota.number}<br>` +
+        `Vence: ${formatDateVE(quota.dueDate)} · Monto: <strong>$${fmtNum(quota.amountUsd)}</strong>${escHtml(eqBs)}`;
+
+      const sel = document.getElementById('casheaPayAccount');
+      const accounts = currentData.summary.accounts || [];
+      sel.innerHTML = '<option value="">-- Selecciona una cuenta --</option>' +
+        accounts.map(a =>
+          `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)}) — Disp: ${fmtNum(a.balance)} ${escHtml(a.currency)}</option>`
+        ).join('');
+      sel.value = '';
+      updateCasheaPayPreview();
+      document.getElementById('casheaPayModal').style.display = 'flex';
+    }
+    function closeCasheaPayModal() {
+      if (actionInFlight) return;
+      pendingCasheaPayTarget = null;
+      document.getElementById('casheaPayModal').style.display = 'none';
+    }
+    function updateCasheaPayPreview() {
+      const previewEl = document.getElementById('casheaPayPreview');
+      const confirmBtn = document.getElementById('casheaPayConfirmBtn');
+      const accountId = document.getElementById('casheaPayAccount').value;
+      if (!pendingCasheaPayTarget || !currentData || !accountId) {
+        previewEl.className = 'subtitle';
+        previewEl.textContent = 'Elige la cuenta desde donde saldrá el dinero.';
+        confirmBtn.disabled = true;
+        return;
+      }
+      const acc = (currentData.summary.accounts || []).find(a => a.id === accountId);
+      if (!acc) {
+        confirmBtn.disabled = true;
+        return;
+      }
+      const rate = currentData.summary.bcvRate || 0;
+      const amountUsd = pendingCasheaPayTarget.amountUsd;
+      if (acc.currency === 'Bs') {
+        if (rate <= 0) {
+          previewEl.className = 'bad';
+          previewEl.textContent = 'Define la tasa BCV primero para pagar esta cuota en Bs.';
+          confirmBtn.disabled = true;
+          return;
+        }
+        const neededBs = Math.round(amountUsd * rate * 100) / 100;
+        if (acc.balance < neededBs) {
+          previewEl.className = 'bad';
+          previewEl.textContent = `Saldo insuficiente en ${acc.name}: necesitas ${fmtNum(neededBs)} Bs y tienes ${fmtNum(acc.balance)} Bs.`;
+          confirmBtn.disabled = true;
+          return;
+        }
+        previewEl.className = 'ok';
+        previewEl.textContent = `Se descontarán ${fmtNum(neededBs)} Bs de ${acc.name} (tasa ${fmtNum(rate)} Bs/$).`;
+        confirmBtn.disabled = false;
+        return;
+      }
+      if (acc.balance < amountUsd) {
+        previewEl.className = 'bad';
+        previewEl.textContent = `Saldo insuficiente en ${acc.name}: necesitas $${fmtNum(amountUsd)} y tienes $${fmtNum(acc.balance)}.`;
+        confirmBtn.disabled = true;
+        return;
+      }
+      previewEl.className = 'ok';
+      previewEl.textContent = `Se descontarán $${fmtNum(amountUsd)} USD de ${acc.name}.`;
+      confirmBtn.disabled = false;
+    }
+    async function confirmPayCashea() {
+      if (!pendingCasheaPayTarget) return;
+      const accountId = document.getElementById('casheaPayAccount').value;
+      if (!accountId) {
+        showToast('Selecciona la cuenta con la que vas a pagar.', 'error');
+        return;
+      }
+      const ok = await runAction(
+        '/api/cashea/pay',
+        {
+          debtId: pendingCasheaPayTarget.debtId,
+          installmentId: pendingCasheaPayTarget.installmentId,
+          accountId
+        },
+        'Cuota Cashea pagada.'
+      );
+      if (ok) {
+        pendingCasheaPayTarget = null;
+        document.getElementById('casheaPayModal').style.display = 'none';
+      }
     }
     function submitPlanned() {
       runAction('/api/planned', {

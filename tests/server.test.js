@@ -58,6 +58,8 @@ async function run() {
     const htmlRes = await invoke(handler, 'GET', '/');
     assert.strictEqual(htmlRes.status, 200);
     assert.ok(htmlRes.raw.includes('Asistente Financiero Personal'));
+    assert.ok(htmlRes.raw.includes('openCasheaPayModal'));
+    assert.ok(htmlRes.raw.includes("'cashea_payment'"));
 
     const bcvRes = await invoke(handler, 'POST', '/api/bcv', { rate: 50 });
     assert.strictEqual(bcvRes.status, 200);
@@ -146,6 +148,31 @@ async function run() {
     const events = JSON.parse(logsRes.raw).events;
     assert.ok(events.some(e => e.type === 'PIN_LOCKED'));
     assert.ok(events.some(e => e.type === 'BACKUP_EXPORTED'));
+
+    // Flujo completo Cashea: registrar cuota, pagar y anular pago
+    const addCasheaRes = await invoke(handler, 'POST', '/api/cashea/existing', {
+      description: 'Vip Phone',
+      installments: [{ number: 3, amountUsd: 3.82, dueDate: '2026-12-02' }]
+    });
+    assert.strictEqual(addCasheaRes.status, 200);
+    const casheaSummary = JSON.parse(addCasheaRes.raw).summary;
+    const quota = casheaSummary.pendingInstallments.find(q => q.debtDescription === 'Vip Phone');
+    assert.ok(quota);
+
+    const payCasheaRes = await invoke(handler, 'POST', '/api/cashea/pay', {
+      debtId: quota.debtId,
+      installmentId: quota.installmentId,
+      accountId: 'bdv_bs'
+    });
+    assert.strictEqual(payCasheaRes.status, 200);
+    const paidPayload = JSON.parse(payCasheaRes.raw);
+    assert.strictEqual(paidPayload.summary.pendingInstallments.some(q => q.installmentId === quota.installmentId), false);
+    const casheaTxId = paidPayload.state.transactions[0].id;
+
+    const revertCasheaRes = await invoke(handler, 'POST', '/api/transactions/delete', { transactionId: casheaTxId });
+    assert.strictEqual(revertCasheaRes.status, 200);
+    const revertedPayload = JSON.parse(revertCasheaRes.raw);
+    assert.strictEqual(revertedPayload.summary.pendingInstallments.some(q => q.installmentId === quota.installmentId), true);
 
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');

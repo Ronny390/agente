@@ -354,4 +354,45 @@ test('Gastos fijos mensuales y proyeccion de meta $10.000 a 5 años calculan cif
   assert.ok(proj.projectedFreeAfterFixedAndGoalsUsd > 190);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/14).`);
+test('Anular pago de cuota Cashea (con meta y legado sin meta) devuelve saldo y reactiva cuota', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 50 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 20 });
+
+  state = engine.addExistingCasheaDebt(state, {
+    description: 'Vip Phone',
+    installments: [{ number: 3, amountUsd: 3.82, dueDate: '2026-12-02' }]
+  });
+
+  const q = engine.getFinancialSummary(state).pendingInstallments[0];
+  state = engine.payCasheaInstallment(state, {
+    debtId: q.debtId,
+    installmentId: q.installmentId,
+    accountId: 'efectivo_usd',
+    date: '2026-12-01'
+  });
+
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 16.18);
+  assert.strictEqual(state.casheaDebts[0].status, 'paid');
+  assert.strictEqual(engine.getFinancialSummary(state).pendingInstallments.length, 0);
+
+  // Caso 1: transacción con meta
+  const txId = state.transactions[0].id;
+  assert.ok(state.transactions[0].meta && state.transactions[0].meta.installmentId === q.installmentId);
+  const reverted1 = engine.deleteTransaction(state, txId);
+  assert.strictEqual(reverted1.accounts.find(a => a.id === 'efectivo_usd').balance, 20);
+  assert.strictEqual(reverted1.casheaDebts[0].status, 'active');
+  assert.strictEqual(reverted1.casheaDebts[0].installments[0].status, 'pending');
+  assert.strictEqual(reverted1.casheaDebts[0].installments[0].paidAt, null);
+  assert.strictEqual(engine.getFinancialSummary(reverted1).pendingInstallments.length, 1);
+
+  // Caso 2: transacción legada sin meta (como pagos realizados antes del fix)
+  delete state.transactions[0].meta;
+  const reverted2 = engine.deleteTransaction(state, txId);
+  assert.strictEqual(reverted2.accounts.find(a => a.id === 'efectivo_usd').balance, 20);
+  assert.strictEqual(reverted2.casheaDebts[0].status, 'active');
+  assert.strictEqual(reverted2.casheaDebts[0].installments[0].status, 'pending');
+  assert.strictEqual(reverted2.casheaDebts[0].installments[0].paidAt, null);
+  assert.strictEqual(engine.getFinancialSummary(reverted2).pendingInstallments.length, 1);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/15).`);
