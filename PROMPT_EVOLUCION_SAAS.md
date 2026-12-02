@@ -48,14 +48,23 @@ Usa este prompt cuando quieras construir las siguientes mejoras sobre el reposit
 >    - Vista protegida de administrador para crear clientes, aprobar pagos anuales de \$7 (a tasa BCV del día), activar o extender `expiresAt` (+1 año), suspender cuentas vencidas y monitorear uso básico (sin exponer los detalles privados financieros de cada usuario si no hace falta, o respetando privacidad).
 >    - Flujo de registro/solicitud para nuevos clientes donde ingresan su nombre, teléfono/WhatsApp y correo, ven el monto del año en Bs a tasa BCV, reportan el pago y quedan listos para activar.
 >
-> 5. **Límites, costos y pruebas obligatorias:**
->    - Control de cuota de **Gemini API** por usuario (ej. límite diario razonable de mensajes/fotos con IA para que la API gratuita o de bajo costo alcance para muchos clientes, dejando comandos `/` gratis y ilimitados sin IA).
->    - Pruebas automáticas que validen **aislamiento total entre usuarios** (que el Usuario A jamás pueda leer, modificar ni revertir datos del Usuario B ni por Web ni por Telegram), vencimiento de licencia anual y todas las reglas de `financeEngine.js`.
+> 5. **Planes: Modo Básico vs Modo Pro (con Gemini propio del usuario o cuota administrada):**
+>    - **`planTier`: `'basic'` (ej. \$7/año — costo \$0 de IA para mí):**
+>      - Incluye todo el Panel Web (cuentas reales, BCV + paralelo, gráficos, Cashea manual, emprendimiento propio, metas, gastos fijos, préstamos, respaldo JSON), el Check-in diario por Telegram y comandos rápidos/consultas locales en `src/bot/commandParser.js` (`/gasto`, `/ingreso`, `/tasa`, `/saldo`, `/preste`, `/ayuda`, `"cuanto tengo"`, `"cashea"`) sin consumir Gemini.
+>    - **`planTier`: `'pro_byok'` (Pro con Gemini propio del cliente, ej. \$10–\$12/año o desbloqueado al ingresar su clave):**
+>      - Aprovecha que `src/services/geminiService.js` (`interpretMessage` y `askFinancialAdvisor`) ya recibe `apiKey` como parámetro.
+>      - El cliente pega su propia `GEMINI_API_KEY` gratuita de Google AI Studio (con guía de 3 pasos en el panel). Se guarda **cifrada** en Firestore (`crypto` nativo de Node.js con `ENCRYPTION_SECRET` en Vercel), nunca se devuelve completa al frontend y la app la usa para todas sus peticiones de IA **sin gastar mi cuota ni bloquear a otros clientes**.
+>      - Desbloquea: lectura de fotos/capturas (Pago Móvil, facturas, capturas de Cashea), frases libres en lenguaje natural en Telegram y Asesor Financiero IA.
+>      - Si la clave del cliente falla o alcanza su límite, avisarle claro y nunca hacer fallback automático a mi clave personal; los comandos `/` del Modo Básico siguen funcionando sin interrupción.
+>    - **`planTier`: `'pro_managed'` (Pro Todo Incluido con mi API, opcional a mayor precio ej. \$18–\$24/año):**
+>      - Usa mi `GEMINI_API_KEY` para clientes que no quieran configurar nada técnico, con tope diario estricto por usuario (ej. 15–20 análisis IA/día).
+>
+> 6. **Pruebas obligatorias:**
+>    - Pruebas automáticas que validen **aislamiento total entre usuarios** (que el Usuario A jamás pueda leer, modificar ni revertir datos del Usuario B ni por Web ni por Telegram), cifrado/aislamiento de la clave Gemini por usuario, límites entre Modo Básico vs Modo Pro, vencimiento de licencia anual y todas las reglas de `financeEngine.js`.
 
 ---
 
 ## Notas técnicas importantes antes de construir la Fase SaaS
 - **Por qué 1 bot con vinculación (`/vincular CODIGO`) y no 1 bot por cliente:** Telegram exige crear cada bot manualmente en `@BotFather` con su propio token y webhook. Con un solo bot inteligente que identifica el `chatId` en Firestore, para el cliente la experiencia es exactamente igual a tener su bot propio privado, y tú puedes activar clientes nuevos en segundos sin tocar código ni variables de entorno en Vercel.
-- **Costos y escala (Firebase / Vercel / Gemini):**
-  - El plan gratis de **Firebase Firestore (Spark)** y **Vercel Hobby** soportan fácilmente decenas de usuarios personales si se optimizan lecturas/escrituras y el cron envía mensajes en lotes sin pasarse del timeout de Vercel.
-  - El mayor cuello de botella si vendes a muchos clientes es la cuota gratuita de **Gemini API** al leer fotos/mensajes libres; por eso conviene poner un tope diario por cliente para Gemini y mantener los comandos rápidos (`/gasto`, `/ingreso`, `/saldo`) 100% locales sin IA.
+- **Por qué separar Modo Básico y Modo Pro:** El plan gratis de **Firebase Firestore (Spark)** y **Vercel Hobby** soportan decenas de usuarios personales sin costo, mientras que el cuello de botella real es la cuota de **Gemini API**. Con el Modo Básico (\$7/año) a costo \$0 de IA y el Modo Pro con clave propia del cliente (`pro_byok`), puedes escalar ventas sin que un usuario agote o pegue el servicio de los demás.
+- **Seguridad al guardar claves de Gemini de clientes:** Cifrar la `geminiApiKey` en reposo en Firestore (AES-256-GCM con `crypto` nativo) y mostrar en el panel solo un estado enmascarado (`Configurada ••••1234`) con botón para probar o eliminar.
