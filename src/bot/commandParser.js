@@ -13,10 +13,50 @@ const ACCOUNT_ALIASES = {
   usdt: 'binance_usd'
 };
 
-function resolveAccountAlias(token) {
+function normalizeToken(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function resolveAccountAlias(token, accounts = null) {
   if (!token) return null;
-  const key = String(token).toLowerCase().trim();
-  return ACCOUNT_ALIASES[key] || null;
+  const raw = String(token).toLowerCase().trim();
+  const norm = normalizeToken(raw);
+
+  if (Array.isArray(accounts) && accounts.length > 0) {
+    const exactId = accounts.find(a => String(a.id || '').toLowerCase() === raw);
+    if (exactId) return exactId.id;
+
+    const exactName = accounts.find(a => normalizeToken(a.name) === norm);
+    if (exactName) return exactName.id;
+
+    const mappedId = ACCOUNT_ALIASES[raw];
+    if (mappedId && accounts.some(a => a.id === mappedId)) {
+      return mappedId;
+    }
+
+    if (norm.length >= 2) {
+      const wordMatches = accounts.filter(a => normalizeToken(a.name).split(' ').includes(norm));
+      if (wordMatches.length === 1) return wordMatches[0].id;
+
+      const partialMatches = accounts.filter(a => normalizeToken(a.name).includes(norm));
+      if (partialMatches.length === 1) return partialMatches[0].id;
+    }
+    return null;
+  }
+
+  return ACCOUNT_ALIASES[raw] || null;
+}
+
+function formatAccountsHint(accounts) {
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    return 'efectivo, bdv, banesco, mercantil, binance';
+  }
+  return accounts.map(a => a.name).join(', ');
 }
 
 function formatSummaryText(summary) {
@@ -104,8 +144,8 @@ function handleNaturalQuery(state, text) {
         '• `/negocio monto cuenta motivo` — Invertir en tu emprendimiento',
         '• `/preste monto cuenta persona` — Registrar préstamo',
         '',
-        'Cuentas: `efectivo`, `bdv`, `banesco`, `mercantil`, `binance`',
-        'Consultas: "cuanto tengo", "cashea", "emprendimiento", "quien me debe"'
+        `Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`,
+        `Consultas: "cuanto tengo", "cashea", "${(summary.businessConfig && summary.businessConfig.name) || 'emprendimiento'}", "quien me debe"`
       ].join('\n')
     };
   }
@@ -176,6 +216,7 @@ function handleBotCommand(state, rawText) {
   const cmd = parts[0].toLowerCase();
 
   if (cmd === '/start') {
+    const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
     return {
       state,
       reply: [
@@ -184,7 +225,7 @@ function handleBotCommand(state, rawText) {
         'Pregúntame directo:',
         '• ¿Cuánto tengo?',
         '• ¿Cómo va Cashea?',
-        '• ¿Cómo va Cachapa?',
+        `• ¿Cómo va ${bizName}?`,
         '• ¿Quién me debe?',
         '',
         'O escribe /ayuda para ver los comandos.'
@@ -217,9 +258,9 @@ function handleBotCommand(state, rawText) {
 
   if (cmd === '/gasto') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2]);
+    const accountId = resolveAccountAlias(parts[2], state.accounts);
     if (!accountId) {
-      return { state, reply: 'Indica la cuenta después del monto: efectivo, bdv, banesco o mercantil.' };
+      return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
     const desc = parts.slice(3).join(' ').trim() || 'Gasto rápido';
     const next = engine.recordExpense(state, {
@@ -238,9 +279,9 @@ function handleBotCommand(state, rawText) {
 
   if (cmd === '/ingreso') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2]);
+    const accountId = resolveAccountAlias(parts[2], state.accounts);
     if (!accountId) {
-      return { state, reply: 'Indica la cuenta después del monto: efectivo, bdv, banesco o mercantil.' };
+      return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
     const maybeSchedule = parts[3] && parts[3].startsWith('tramo_') ? parts[3] : null;
     const descParts = maybeSchedule ? parts.slice(4) : parts.slice(3);
@@ -261,9 +302,9 @@ function handleBotCommand(state, rawText) {
 
   if (cmd === '/negocio' || cmd === '/emprendimiento' || cmd === '/cachapa' || cmd === '/chpa') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2]);
+    const accountId = resolveAccountAlias(parts[2], state.accounts);
     if (!accountId) {
-      return { state, reply: 'Indica la cuenta después del monto: efectivo, bdv, banesco o mercantil.' };
+      return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
     const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
     const desc = parts.slice(3).join(' ').trim() || `Inversión capital ${bizName}`;
@@ -282,10 +323,10 @@ function handleBotCommand(state, rawText) {
 
   if (cmd === '/preste') {
     const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2]);
+    const accountId = resolveAccountAlias(parts[2], state.accounts);
     const personName = parts.slice(3).join(' ').trim();
     if (!accountId || !personName) {
-      return { state, reply: 'Uso: /preste 10$ efectivo NombrePersona' };
+      return { state, reply: `Uso: /preste 10$ efectivo NombrePersona (Cuentas: ${formatAccountsHint(state.accounts)})` };
     }
     const next = engine.recordLoan(state, {
       personName,

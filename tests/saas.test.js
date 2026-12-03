@@ -97,31 +97,57 @@ async function run() {
       testGeminiKeyFn: async (k) => (k.startsWith('AIzaSyValid') ? { ok: true } : { ok: false, error: 'Invalid' })
     });
 
-    // 2. Registro (bloquea claves débiles sin símbolo) e aislamiento total entre Usuario A y Usuario B
-    const weakReg = await invoke(handler, 'POST', '/api/auth/register', {
+    // 2. Registro abierto bloqueado por defecto: solo Admin crea clientes
+    const blockedReg = await invoke(handler, 'POST', '/api/auth/register', {
+      name: 'Intruso',
+      phone: '04140000001',
+      pin: 'Intruso*1'
+    });
+    assert.strictEqual(blockedReg.status, 403);
+    assert.strictEqual(JSON.parse(blockedReg.raw).code, 'PUBLIC_REGISTER_DISABLED');
+
+    const statusInfo = JSON.parse((await invoke(handler, 'GET', '/api/auth/status')).raw);
+    assert.strictEqual(statusInfo.allowPublicRegister, false);
+
+    // Admin inicia sesión y crea Usuario A (Alexly) y Usuario B (Carlos)
+    const admLoginRes = await invoke(handler, 'POST', '/api/admin/login', { pin: adminPin });
+    assert.strictEqual(admLoginRes.status, 200);
+    const admHeaders = { Authorization: `Bearer ${JSON.parse(admLoginRes.raw).token}` };
+
+    const weakCreate = await invoke(handler, 'POST', '/api/admin/users/create', {
       name: 'Debil',
       phone: '04140000001',
       pin: '123456'
-    });
-    assert.strictEqual(weakReg.status, 400);
+    }, admHeaders);
+    assert.strictEqual(weakCreate.status, 400);
 
-    const regA = await invoke(handler, 'POST', '/api/auth/register', {
+    const createARes = await invoke(handler, 'POST', '/api/admin/users/create', {
       name: 'Alexly',
       phone: '04141112233',
-      pin: 'Alex*1122'
-    });
-    assert.strictEqual(regA.status, 200);
-    const dataA = JSON.parse(regA.raw);
+      pin: 'Alex*1122',
+      planTier: 'basic',
+      trialDays: 7
+    }, admHeaders);
+    assert.strictEqual(createARes.status, 200);
+
+    const createBRes = await invoke(handler, 'POST', '/api/admin/users/create', {
+      name: 'Carlos',
+      phone: '04129998877',
+      pin: 'Carl+3344',
+      planTier: 'basic',
+      trialDays: 7
+    }, admHeaders);
+    assert.strictEqual(createBRes.status, 200);
+
+    const loginA = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Alex*1122' });
+    assert.strictEqual(loginA.status, 200);
+    const dataA = JSON.parse(loginA.raw);
     assert.strictEqual(dataA.user.planTier, 'basic');
     assert.strictEqual(dataA.user.planStatus, 'trial');
 
-    const regB = await invoke(handler, 'POST', '/api/auth/register', {
-      name: 'Carlos',
-      phone: '04129998877',
-      pin: 'Carl+3344'
-    });
-    assert.strictEqual(regB.status, 200);
-    const dataB = JSON.parse(regB.raw);
+    const loginB = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04129998877', pin: 'Carl+3344' });
+    assert.strictEqual(loginB.status, 200);
+    const dataB = JSON.parse(loginB.raw);
 
     const authHeadersA = { Authorization: `Bearer ${dataA.token}` };
     const authHeadersB = { Authorization: `Bearer ${dataB.token}` };
@@ -159,10 +185,6 @@ async function run() {
     }, authHeadersA);
     assert.strictEqual(payRes.status, 200);
     const paymentId = JSON.parse(payRes.raw).payment.id;
-
-    const admLoginRes = await invoke(handler, 'POST', '/api/admin/login', { pin: adminPin });
-    assert.strictEqual(admLoginRes.status, 200);
-    const admHeaders = { Authorization: `Bearer ${JSON.parse(admLoginRes.raw).token}` };
 
     const overviewRes = JSON.parse((await invoke(handler, 'GET', '/api/admin/overview', null, admHeaders)).raw);
     assert.strictEqual(overviewRes.users.length, 2);
@@ -392,6 +414,16 @@ async function run() {
     const authDataBuf = Buffer.concat([rpHash, Buffer.from([0x05, 0, 0, 0, 1])]);
     const signedBuf = Buffer.concat([authDataBuf, crypto.createHash('sha256').update(loginClientDataBuf).digest()]);
     const sigBuf = crypto.sign('sha256', signedBuf, privateKey);
+    const loginBioNoOrigin = await invoke(handler, 'POST', '/api/auth/webauthn/login/verify', {
+      challengeToken: loginOpts.challengeToken,
+      credentialId: 'cred_demo_1',
+      clientDataJSON: loginClientDataBuf.toString('base64url'),
+      authenticatorData: authDataBuf.toString('base64url'),
+      signature: sigBuf.toString('base64url')
+    });
+    assert.strictEqual(loginBioNoOrigin.status, 400);
+    assert.strictEqual(JSON.parse(loginBioNoOrigin.raw).code, 'INVALID_WEBAUTHN_ORIGIN');
+
     const loginBio = await invoke(handler, 'POST', '/api/auth/webauthn/login/verify', {
       challengeToken: loginOpts.challengeToken,
       credentialId: 'cred_demo_1',

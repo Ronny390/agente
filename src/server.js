@@ -181,6 +181,9 @@ function createRequestHandler(dataFilePath = null, options = {}) {
   const saasMode = options.saasMode !== undefined
     ? Boolean(options.saasMode)
     : String(process.env.SAAS_MODE || '').trim().toLowerCase() === 'true';
+  const allowPublicRegister = options.allowPublicRegister !== undefined
+    ? Boolean(options.allowPublicRegister)
+    : String(process.env.ALLOW_PUBLIC_REGISTER || '').trim().toLowerCase() === 'true';
 
   const securityOpts = {
     forceLocal: forceLocalFile,
@@ -301,14 +304,17 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           if (session && session.role === 'user' && session.userId) {
             user = await tenantStore.getUserById(session.userId, tenantOpts);
           }
+          const billingInfo = await tenantStore.getBillingSettings(tenantOpts);
           return sendJson(res, 200, {
             saasMode: true,
+            allowPublicRegister,
             authenticated: Boolean(user),
             isAdmin: Boolean(session && session.role === 'admin'),
             user,
             adminConfigured: Boolean(adminPin),
             plans,
-            botUsername
+            botUsername,
+            billingInfo
           });
         }
 
@@ -317,6 +323,12 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/register') {
+          if (!allowPublicRegister) {
+            return sendJson(res, 403, {
+              error: 'El registro abierto está deshabilitado. Solicita tu cuenta al administrador.',
+              code: 'PUBLIC_REGISTER_DISABLED'
+            });
+          }
           const clientIp = getClientIp(req);
           const rate = await security.checkPinRateLimit(`reg_${clientIp}`, securityOpts);
           if (!rate.allowed) {
@@ -401,7 +413,10 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const hdrs = (req && req.headers) || {};
           const expectedOrigin = options.expectedWebAuthnOrigin !== undefined
             ? options.expectedWebAuthnOrigin
-            : (hdrs.origin || null);
+            : (hdrs.origin || '');
+          if (!expectedOrigin) {
+            return sendJson(res, 400, { error: 'Falta encabezado Origin para validar biometría.', code: 'INVALID_WEBAUTHN_ORIGIN' });
+          }
           const check = verifyWebAuthnAssertion({
             clientDataJSON: body.clientDataJSON,
             authenticatorData: body.authenticatorData,
@@ -636,7 +651,10 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const hdrs = (req && req.headers) || {};
           const expectedOrigin = options.expectedWebAuthnOrigin !== undefined
             ? options.expectedWebAuthnOrigin
-            : (hdrs.origin || null);
+            : (hdrs.origin || '');
+          if (!expectedOrigin) {
+            return sendJson(res, 400, { error: 'Falta encabezado Origin para validar biometría.', code: 'INVALID_WEBAUTHN_ORIGIN' });
+          }
           const verified = verifyWebAuthnRegistration({
             clientDataJSON: body.clientDataJSON,
             publicKeySpki: body.publicKeySpki,

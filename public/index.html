@@ -542,28 +542,42 @@
       </div>
 
       <div id="authPaneRegister" style="display:none;">
-        <div class="form-grid" style="margin-bottom:10px;">
-          <div class="full">
-            <label>Tu nombre o negocio</label>
-            <input id="saasRegName" type="text" placeholder="Ej. Alexly / María Pérez" />
+        <div id="saasPublicSignupForm" style="display:none;">
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="full">
+              <label>Tu nombre o negocio</label>
+              <input id="saasRegName" type="text" placeholder="Ej. Alexly / María Pérez" />
+            </div>
+            <div>
+              <label>Teléfono / WhatsApp</label>
+              <input id="saasRegPhone" type="text" placeholder="Ej. 04141234567" />
+            </div>
+            <div>
+              <label>Correo (opcional si usas teléfono)</label>
+              <input id="saasRegEmail" type="email" placeholder="nombre@gmail.com" />
+            </div>
+            <div class="full">
+              <label>Crea tu clave (mínimo 6 caracteres y 1 símbolo: / * - + @ #)</label>
+              <input id="saasRegPin" type="password" placeholder="Ej. Ronny*2026" onkeydown="if(event.key==='Enter') submitSaasRegister()" />
+            </div>
           </div>
-          <div>
-            <label>Teléfono / WhatsApp</label>
-            <input id="saasRegPhone" type="text" placeholder="Ej. 04141234567" />
+          <div class="subtitle" style="font-size:0.78rem; margin-bottom:10px;">
+            Arrancas con <strong>7 días gratis de prueba</strong>. Si te gusta, luego activas tu año en <strong>Plan Básico ($7/año)</strong> o <strong>Plan Pro con tu API Gemini ($12/año)</strong>.
           </div>
-          <div>
-            <label>Correo (opcional si usas teléfono)</label>
-            <input id="saasRegEmail" type="email" placeholder="nombre@gmail.com" />
+          <button type="button" style="width:100%;" onclick="submitSaasRegister()">Crear cuenta y probar gratis</button>
+        </div>
+
+        <div id="saasRequestAccessBox">
+          <div class="subtitle" style="font-size:0.84rem; margin-bottom:10px;">
+            Las cuentas son creadas y activadas directamente por el administrador. Al adquirir tu plan recibes tu acceso privado y código para conectar Telegram.
           </div>
-          <div class="full">
-            <label>Crea tu clave (mínimo 6 caracteres y 1 símbolo: / * - + @ #)</label>
-            <input id="saasRegPin" type="password" placeholder="Ej. Ronny*2026" onkeydown="if(event.key==='Enter') submitSaasRegister()" />
+          <div id="saasPublicPlansSummary" class="bot-box" style="min-height:auto; font-family:var(--font-sans); font-size:0.82rem; margin-bottom:10px;"></div>
+          <div id="saasPublicContactBox" class="bot-box" style="min-height:auto; font-family:var(--font-sans); font-size:0.82rem; margin-bottom:10px; display:none;"></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="saasPublicTgBtn" style="flex:1; display:none;" onclick="openPublicSupport('telegram')">Solicitar por Telegram</button>
+            <button type="button" id="saasPublicWaBtn" class="secondary" style="flex:1; display:none;" onclick="openPublicSupport('whatsapp')">Solicitar por WhatsApp</button>
           </div>
         </div>
-        <div class="subtitle" style="font-size:0.78rem; margin-bottom:10px;">
-          Arrancas con <strong>7 días gratis de prueba</strong>. Si te gusta, luego activas tu año en <strong>Plan Básico ($7/año)</strong> o <strong>Plan Pro con tu API Gemini ($12/año)</strong>.
-        </div>
-        <button type="button" style="width:100%;" onclick="submitSaasRegister()">Crear cuenta y probar gratis</button>
       </div>
 
       <div id="authPaneAdmin" style="display:none;">
@@ -1583,6 +1597,7 @@
     const SESSION_STORAGE_KEY = 'fin_session_token';
     const saasState = {
       saasMode: false,
+      allowPublicRegister: false,
       user: null,
       isAdmin: false,
       plans: {},
@@ -2652,10 +2667,66 @@
       if (instWrap) instWrap.style.display = (!adminOnly && !isStandalone) ? 'block' : 'none';
     }
 
+    function renderPublicRequestAccessBox() {
+      const regBtn = document.getElementById('authTabRegBtn');
+      const formEl = document.getElementById('saasPublicSignupForm');
+      const reqEl = document.getElementById('saasRequestAccessBox');
+      const openReg = Boolean(saasState.allowPublicRegister);
+      if (regBtn) regBtn.textContent = openReg ? 'Crear Cuenta' : 'Solicitar Acceso';
+      if (formEl) formEl.style.display = openReg ? 'block' : 'none';
+      if (reqEl) reqEl.style.display = openReg ? 'none' : 'block';
+      if (openReg) return;
+
+      const plans = saasState.plans || {};
+      const basic = (plans.basic && plans.basic.annualUsd) || 7;
+      const byok = (plans.pro_byok && plans.pro_byok.annualUsd) || 12;
+      const managed = (plans.pro_managed && plans.pro_managed.annualUsd) || 20;
+      const plansBox = document.getElementById('saasPublicPlansSummary');
+      if (plansBox) {
+        plansBox.textContent = [
+          `• Plan Básico ($${basic}/año): Panel web bimoneda completo, cuentas, metas, créditos y bot rápido.`,
+          `• Plan Pro con tu Gemini ($${byok}/año): Suma lectura de fotos (Pago Móvil, Cashea) y lenguaje natural usando tu clave gratuita.`,
+          `• Plan Pro Todo Incluido ($${managed}/año): IA lista sin configurar claves.`
+        ].join('\n');
+      }
+
+      const b = saasState.billingInfo || {};
+      const contactLines = [];
+      if (b.pagoMovil) contactLines.push(`• Pago Móvil: ${b.pagoMovil}`);
+      if (b.binance) contactLines.push(`• Binance Pay: ${b.binance}`);
+      if (b.zelle) contactLines.push(`• Zelle: ${b.zelle}`);
+      if (b.instructions) contactLines.push(`• Nota: ${b.instructions}`);
+      const cBox = document.getElementById('saasPublicContactBox');
+      if (cBox) {
+        cBox.style.display = contactLines.length > 0 ? 'block' : 'none';
+        cBox.textContent = contactLines.length > 0 ? `Medios de pago:\n${contactLines.join('\n')}` : '';
+      }
+
+      const tgBtn = document.getElementById('saasPublicTgBtn');
+      const waBtn = document.getElementById('saasPublicWaBtn');
+      if (tgBtn) tgBtn.style.display = b.telegramHandle ? 'inline-flex' : 'none';
+      if (waBtn) waBtn.style.display = b.whatsapp ? 'inline-flex' : 'none';
+    }
+
+    function openPublicSupport(channel) {
+      const b = saasState.billingInfo || {};
+      const msg = 'Hola, quiero adquirir una cuenta anual del Asistente Financiero ($ / Bs).';
+      if (channel === 'telegram' && b.telegramHandle) {
+        const handle = String(b.telegramHandle).replace(/^@+/, '');
+        window.open(`https://t.me/${encodeURIComponent(handle)}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        return;
+      }
+      if (channel === 'whatsapp' && b.whatsapp) {
+        const digits = String(b.whatsapp).replace(/\D+/g, '');
+        window.open(`https://wa.me/${digits}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+      }
+    }
+
     function showSaasAuthOverlay(errMsg = '') {
       document.getElementById('adminPanel').style.display = 'none';
       document.getElementById('mainAppContainer').style.display = 'none';
       document.getElementById('saasAuthOverlay').style.display = 'flex';
+      renderPublicRequestAccessBox();
       if (isAdminUrlMode()) {
         showAuthMode('admin');
       } else {
@@ -3253,8 +3324,10 @@
 
         if (authData.saasMode) {
           saasState.saasMode = true;
+          saasState.allowPublicRegister = Boolean(authData.allowPublicRegister);
           saasState.plans = authData.plans || {};
           saasState.botUsername = authData.botUsername || '';
+          saasState.billingInfo = authData.billingInfo || {};
           saasState.user = authData.user || null;
           saasState.isAdmin = Boolean(authData.isAdmin);
 

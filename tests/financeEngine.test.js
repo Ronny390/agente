@@ -435,7 +435,7 @@ test('Tasa paralela opcional guarda foto historica, permite operar en paralelo y
   assert.strictEqual(txBcv.amountUsdParallel, 40);
   assert.strictEqual(txBcv.rateTypeUsed, 'bcv');
 
-  // Gasto explícito a tasa paralela descuenta Bs al paralelo
+  // Gasto explícito a tasa paralela descuenta Bs al paralelo, pero mantiene amountUsd anclado a BCV (paralelo es informativo)
   state = engine.recordExpense(state, {
     accountId: 'bdv_bs',
     amount: 20,
@@ -447,14 +447,35 @@ test('Tasa paralela opcional guarda foto historica, permite operar en paralelo y
   });
   const txPar = state.transactions[0];
   assert.strictEqual(txPar.amountBs, 1250);
+  assert.strictEqual(txPar.amountUsd, 25);
   assert.strictEqual(txPar.amountUsdParallel, 20);
   assert.strictEqual(txPar.rateTypeUsed, 'parallel');
+
+  // Gasto en Bs con paralelo activo: amountUsd siempre se calcula a BCV y amountUsdParallel divide entre tasa paralela
+  const stateBs = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 2500,
+    inputCurrency: 'Bs',
+    rateType: 'parallel',
+    category: 'Comida',
+    description: 'Almuerzo en Bs'
+  });
+  const txBsPar = stateBs.transactions[0];
+  assert.strictEqual(txBsPar.amountBs, 2500);
+  assert.strictEqual(txBsPar.amountUsd, 50);
+  assert.strictEqual(txBsPar.amountUsdParallel, 40);
 
   const summary = engine.getFinancialSummary(state);
   assert.strictEqual(summary.parallelRate, 62.5);
   assert.strictEqual(summary.totalBs, 6250);
   assert.strictEqual(summary.totalLiquidUsdEquivalent, 125);
   assert.strictEqual(summary.totalLiquidUsdParallelEquivalent, 100);
+
+  // Bot comando /gasto reconoce cuentas personalizadas creadas por clientes en Plan Básico
+  let customState = engine.createDefaultLedger({ starterMode: true, bcvRate: 50 });
+  customState = engine.addAccount(customState, { name: 'Zelle', currency: 'USD', initialBalance: 80 });
+  const botCustom = handleBotCommand(customState, '/gasto 15$ zelle Almuerzo');
+  assert.strictEqual(botCustom.state.accounts.find(a => a.name === 'Zelle').balance, 65);
 
   // Desactivar paralelo con 0
   state = engine.setParallelRate(state, 0);

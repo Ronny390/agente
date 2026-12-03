@@ -275,8 +275,9 @@ function resolveCurrencyConversion({
         rateTypeUsed: useParallel ? 'parallel' : 'bcv'
       };
     }
-    // Ambas son Bs
-    const activeRate = useParallel ? assertValidRate(par, 'paralela') : assertValidRate(bcv, 'BCV');
+    // Ambas son Bs: amountUsd siempre se ancla a BCV (paralelo es informativo)
+    const activeRate = assertValidRate(bcv, 'BCV');
+    if (useParallel) assertValidRate(par, 'paralela');
     return {
       amountAccount: cleanAmount,
       amountUsd: round2(cleanAmount / activeRate),
@@ -293,7 +294,7 @@ function resolveCurrencyConversion({
     const convertedBs = round2(cleanAmount * activeRate);
     return {
       amountAccount: convertedBs,
-      amountUsd: cleanAmount,
+      amountUsd: bcv > 0 ? round2(convertedBs / bcv) : cleanAmount,
       amountBs: convertedBs,
       bcvRateUsed: bcv,
       parallelRateUsed: par,

@@ -63,13 +63,17 @@ async function cronHandler(req, res, customDeps = {}) {
       let processedUsers = 0;
       let sentMessagesCount = 0;
       const today = todayCaracasISO();
+      const activeUsers = users.filter((u) => {
+        const license = isLicenseActive(u);
+        const chats = Array.isArray(u.telegramChatIds) ? u.telegramChatIds : [];
+        return license.active && chats.length > 0;
+      });
 
-      for (const user of users) {
-        const license = isLicenseActive(user);
-        const chats = Array.isArray(user.telegramChatIds) ? user.telegramChatIds : [];
-        if (!license.active || chats.length === 0) continue;
-
-        try {
+      const BATCH_SIZE = 5;
+      for (let i = 0; i < activeUsers.length; i += BATCH_SIZE) {
+        const batch = activeUsers.slice(i, i + BATCH_SIZE);
+        const results = await Promise.allSettled(batch.map(async (user) => {
+          const chats = Array.isArray(user.telegramChatIds) ? user.telegramChatIds : [];
           let state = await deps.tenantStore.loadUserLedger(user.id, deps.tenantOpts);
           let changed = false;
           if (bcv && bcv.ok) {
@@ -85,14 +89,21 @@ async function cronHandler(req, res, customDeps = {}) {
           }
 
           const message = buildDailyCheckInMessage(state, today);
-          for (const targetChatId of chats) {
-            const sent = await deps.sendTelegramMessage(botToken, targetChatId, message);
-            if (sent && sent.ok) sentMessagesCount += 1;
+          const sendResults = await Promise.all(
+            chats.map(targetChatId => deps.sendTelegramMessage(botToken, targetChatId, message))
+          );
+          const sentOk = sendResults.filter(s => s && s.ok).length;
+          return { sentOk };
+        }));
+
+        results.forEach((r, idx) => {
+          if (r.status === 'fulfilled') {
+            processedUsers += 1;
+            sentMessagesCount += r.value.sentOk;
+          } else {
+            console.error(`Error en cron para usuario ${batch[idx].id}:`, r.reason && r.reason.message);
           }
-          processedUsers += 1;
-        } catch (userErr) {
-          console.error(`Error en cron para usuario ${user.id}:`, userErr.message);
-        }
+        });
       }
 
       res.statusCode = 200;
