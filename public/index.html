@@ -531,7 +531,7 @@
 
       <div id="authPaneLogin">
         <label>Teléfono o Correo</label>
-        <input id="saasLoginId" type="text" placeholder="Ej. 04141234567 o correo@gmail.com" style="width:100%; margin-bottom:10px;" />
+        <input id="saasLoginId" type="text" placeholder="Ej. 04141234567 o correo@gmail.com" style="width:100%; margin-bottom:10px;" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('saasLoginPin').focus();}" />
         <label>Clave de acceso</label>
         <input id="saasLoginPin" type="password" placeholder="Tu clave (incluye símbolo)" style="width:100%; margin-bottom:12px;" onkeydown="if(event.key==='Enter') submitSaasLogin()" />
         <button type="button" style="width:100%;" onclick="submitSaasLogin()">Entrar a mi Panel</button>
@@ -539,6 +539,9 @@
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 0 0 8 11a4 4 0 1 1 8 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0 0 15.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 0 0 8 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
           <span>Ingresar con Huella / Face ID</span>
         </button>
+        <div class="subtitle" style="font-size:0.75rem; margin-top:8px; text-align:center;">
+          ¿Olvidaste tu clave? Solicita al administrador un restablecimiento.
+        </div>
       </div>
 
       <div id="authPaneRegister" style="display:none;">
@@ -747,6 +750,13 @@
       </div>
     </div>
     <div id="saasExpiredBanner" class="toast error" style="position:static; display:none; max-width:none; margin-bottom:14px;"></div>
+    <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:14px; padding:12px 14px; border-color:rgba(16,185,129,0.35);">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <strong style="font-size:0.9rem;">Primeros pasos rápidos</strong>
+        <button type="button" class="small secondary" onclick="dismissQuickStart()">Ocultar</button>
+      </div>
+      <div id="saasQuickStartSteps" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;"></div>
+    </div>
     <header>
       <div>
         <h1>Asistente Financiero Personal ($ / Bs)</h1>
@@ -760,10 +770,10 @@
           <div id="bcvDateDisplay" class="subtitle" style="font-size:0.74rem;">Sin sincronizar</div>
           <div style="font-size:0.78rem; margin-top:2px;">Paralelo (opc.): <strong id="parallelDisplay">Desactivada</strong></div>
         </div>
-        <input id="bcvInput" type="text" inputmode="decimal" placeholder="BCV ej. 926,36" style="width: 105px;" />
+        <input id="bcvInput" type="text" inputmode="decimal" placeholder="BCV ej. 926,36" style="width: 105px;" onkeydown="if(event.key==='Enter'){event.preventDefault();saveBcvManual();}" />
         <button onclick="saveBcvManual()">Guardar</button>
         <button class="secondary" onclick="syncBcvApi()">API BCV</button>
-        <input id="parallelInput" type="text" inputmode="decimal" placeholder="Paralelo (0=off)" style="width: 112px;" />
+        <input id="parallelInput" type="text" inputmode="decimal" placeholder="Paralelo (0=off)" style="width: 112px;" onkeydown="if(event.key==='Enter'){event.preventDefault();saveParallelManual();}" />
         <button class="secondary" onclick="saveParallelManual()">Paralelo</button>
         <button class="secondary" onclick="syncParallelApi()" title="Consultar paralelo">API Par.</button>
         <button class="secondary icon-btn" id="installAppBtn" style="display:none;" onclick="installPwaApp()" title="Instalar en tu teléfono o PC" aria-label="Instalar App">
@@ -1178,7 +1188,7 @@
             <div class="form-grid">
               <div>
                 <label>Nueva cuenta (Zelle, PayPal, Banco...)</label>
-                <input id="cfgAccName" type="text" placeholder="Ej. Zelle / Banesco / PayPal" />
+                <input id="cfgAccName" type="text" placeholder="Ej. Zelle / Banesco / PayPal" onkeydown="if(event.key==='Enter'){event.preventDefault();cfgAddAccount();}" />
               </div>
               <div>
                 <label>Moneda</label>
@@ -1322,7 +1332,7 @@
 
           <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "emprendimiento") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
           <div class="bot-actions">
-            <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" />
+            <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" onkeydown="if(event.key==='Enter'){event.preventDefault();sendBotCmd();}" />
             <button onclick="sendBotCmd()">Enviar</button>
             <button class="secondary" onclick="loadCheckin()">Ver Check-in</button>
           </div>
@@ -2195,10 +2205,53 @@
     }
 
     let actionInFlight = false;
+    const busyKeys = new Set();
+
+    function resolveEventButton(btnEl = null) {
+      if (btnEl && btnEl.tagName === 'BUTTON') return btnEl;
+      try {
+        const ev = window.event;
+        if (ev && ev.target && ev.target.closest) {
+          const b = ev.target.closest('button');
+          if (b) return b;
+        }
+      } catch (_) {}
+      if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
+        return document.activeElement;
+      }
+      return null;
+    }
+
+    async function withBtnLock(lockKey, fn, busyLabel = 'Procesando...') {
+      if (busyKeys.has(lockKey)) return null;
+      busyKeys.add(lockKey);
+      const btn = resolveEventButton();
+      const prevText = btn ? btn.textContent : null;
+      const prevHtml = btn && btn.querySelector('svg') ? btn.innerHTML : null;
+      const prevDisabled = btn ? btn.disabled : false;
+      const prevOpacity = btn ? btn.style.opacity : '';
+      if (btn) {
+        btn.disabled = true;
+        if (!prevHtml && busyLabel) btn.textContent = busyLabel;
+        btn.style.opacity = '0.65';
+      }
+      try {
+        return await fn();
+      } finally {
+        if (btn) {
+          btn.disabled = prevDisabled;
+          if (prevHtml) btn.innerHTML = prevHtml;
+          else if (prevText !== null) btn.textContent = prevText;
+          btn.style.opacity = prevOpacity;
+        }
+        busyKeys.delete(lockKey);
+      }
+    }
+
     async function runAction(url, body, okMsg, clearIds = []) {
       if (actionInFlight) return false;
       actionInFlight = true;
-      const activeBtn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+      const activeBtn = resolveEventButton();
       const prevText = activeBtn ? activeBtn.textContent : null;
       const prevDisabled = activeBtn ? activeBtn.disabled : false;
       const prevOpacity = activeBtn ? activeBtn.style.opacity : '';
@@ -2228,30 +2281,39 @@
     }
 
     async function downloadBackup() {
-      try {
-        const headers = {};
-        const pin = getStoredPin();
-        if (pin) headers['x-dashboard-pin'] = pin;
-        const res = await fetch('/api/backup', { headers });
-        if (res.status === 401) {
-          localStorage.removeItem(PIN_STORAGE_KEY);
-          showPinOverlay('Ingresa tu PIN para descargar el respaldo.');
-          return;
+      return withBtnLock('backup', async () => {
+        try {
+          const headers = {};
+          const pin = getStoredPin();
+          if (pin) headers['x-dashboard-pin'] = pin;
+          const tok = getStoredToken();
+          if (tok) headers['Authorization'] = `Bearer ${tok}`;
+          const res = await fetch('/api/backup', { headers });
+          if (res.status === 401) {
+            if (saasState.saasMode) {
+              localStorage.removeItem(SESSION_STORAGE_KEY);
+              showSaasAuthOverlay('Inicia sesión para descargar tu respaldo.');
+              return;
+            }
+            localStorage.removeItem(PIN_STORAGE_KEY);
+            showPinOverlay('Ingresa tu PIN para descargar el respaldo.');
+            return;
+          }
+          if (!res.ok) throw new Error('No se pudo descargar el respaldo.');
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `asistente-financiero-backup-${todayCaracasISO()}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('Respaldo JSON descargado.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
         }
-        if (!res.ok) throw new Error('No se pudo descargar el respaldo.');
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `asistente-financiero-backup-${todayCaracasISO()}.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        showToast('Respaldo JSON descargado.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      }, '');
     }
 
     async function loadSecurityLogs() {
@@ -2589,23 +2651,27 @@
       runAction('/api/fixed/delete', { fixedExpenseId }, 'Gasto fijo eliminado.');
     }
     async function sendBotCmd() {
-      try {
-        const text = document.getElementById('botInput').value;
-        const data = await api('/api/bot/command', 'POST', { text });
-        document.getElementById('botReply').textContent = data.reply;
-        document.getElementById('botInput').value = '';
-        render(data);
-      } catch (err) {
-        document.getElementById('botReply').textContent = '❌ ' + err.message;
-      }
+      return withBtnLock('botCmd', async () => {
+        try {
+          const text = document.getElementById('botInput').value;
+          const data = await api('/api/bot/command', 'POST', { text });
+          document.getElementById('botReply').textContent = data.reply;
+          document.getElementById('botInput').value = '';
+          render(data);
+        } catch (err) {
+          document.getElementById('botReply').textContent = '❌ ' + err.message;
+        }
+      });
     }
     async function loadCheckin() {
-      try {
-        const data = await api('/api/bot/checkin');
-        document.getElementById('botReply').textContent = data.message;
-      } catch (err) {
-        document.getElementById('botReply').textContent = '❌ ' + err.message;
-      }
+      return withBtnLock('botCheckin', async () => {
+        try {
+          const data = await api('/api/bot/checkin');
+          document.getElementById('botReply').textContent = data.message;
+        } catch (err) {
+          document.getElementById('botReply').textContent = '❌ ' + err.message;
+        }
+      });
     }
 
     function isAdminUrlMode() {
@@ -2680,13 +2746,11 @@
       const plans = saasState.plans || {};
       const basic = (plans.basic && plans.basic.annualUsd) || 7;
       const byok = (plans.pro_byok && plans.pro_byok.annualUsd) || 12;
-      const managed = (plans.pro_managed && plans.pro_managed.annualUsd) || 20;
       const plansBox = document.getElementById('saasPublicPlansSummary');
       if (plansBox) {
         plansBox.textContent = [
           `• Plan Básico ($${basic}/año): Panel web bimoneda completo, cuentas, metas, créditos y bot rápido.`,
-          `• Plan Pro con tu Gemini ($${byok}/año): Suma lectura de fotos (Pago Móvil, Cashea) y lenguaje natural usando tu clave gratuita.`,
-          `• Plan Pro Todo Incluido ($${managed}/año): IA lista sin configurar claves.`
+          `• Plan Pro con tu Gemini ($${byok}/año): Suma lectura de fotos (Pago Móvil, Cashea) y lenguaje natural usando tu clave gratuita.`
         ].join('\n');
       }
 
@@ -2764,9 +2828,49 @@
       document.getElementById('saasPayAmountPreview').textContent = `Monto anual: $${fmtNum(usd)} USD${bsTxt}`;
     }
 
+    function openConfigAccountsTab() {
+      const cfgBtn = document.querySelector('.tab-config-btn');
+      if (cfgBtn) showTab('config', cfgBtn);
+      const accSubBtn = document.getElementById('subtabBtnAccounts');
+      if (accSubBtn) showConfigSubtab('accounts', accSubBtn);
+      const wrap = document.getElementById('tab-config');
+      if (wrap) wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function dismissQuickStart() {
+      localStorage.setItem('fin_hide_quickstart', '1');
+      const el = document.getElementById('saasQuickStartBanner');
+      if (el) el.style.display = 'none';
+    }
+
+    function renderQuickStartBanner() {
+      const box = document.getElementById('saasQuickStartBanner');
+      const stepsEl = document.getElementById('saasQuickStartSteps');
+      if (!box || !stepsEl) return;
+      if (!saasState.saasMode || !saasState.user || localStorage.getItem('fin_hide_quickstart') === '1') {
+        box.style.display = 'none';
+        return;
+      }
+      const summary = currentData && currentData.summary ? currentData.summary : {};
+      const needBcv = !(Number(summary.bcvRate) > 0);
+      const needBalance = Number(summary.totalLiquidUsdEquivalent || 0) === 0;
+      const needTelegram = !(Array.isArray(saasState.user.telegramChatIds) && saasState.user.telegramChatIds.length > 0);
+      if (!needBcv && !needBalance && !needTelegram) {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'block';
+      stepsEl.innerHTML = [
+        needBcv ? '<button type="button" class="small" onclick="syncBcvApi()">1. Sincronizar tasa BCV</button>' : '<span class="subtitle ok">✓ Tasa BCV lista</span>',
+        needBalance ? '<button type="button" class="small secondary" onclick="openConfigAccountsTab()">2. Configurar tus cuentas</button>' : '<span class="subtitle ok">✓ Cuentas con saldo</span>',
+        needTelegram ? '<button type="button" class="small secondary" onclick="openBotAndPlanTab()">3. Conectar Telegram</button>' : '<span class="subtitle ok">✓ Telegram conectado</span>'
+      ].join('');
+    }
+
     function renderSaasUserUi() {
       const u = saasState.user;
       if (!u) return;
+      renderQuickStartBanner();
       document.getElementById('saasUserBar').style.display = 'block';
       document.getElementById('saasUserName').textContent = u.name;
       document.getElementById('saasUserPlanBadge').textContent = formatTierLabel(u.planTier);
@@ -2909,56 +3013,60 @@
         showToast('Abre el sistema en https:// o http://localhost:3000 desde un navegador compatible para registrar biometría.', 'error');
         return;
       }
-      try {
-        const opts = await api('/api/auth/webauthn/register/options', 'POST', {});
-        const cred = await navigator.credentials.create({
-          publicKey: {
-            challenge: b64UrlToBuf(opts.challenge),
-            rp: opts.rp,
-            user: {
-              id: b64UrlToBuf(opts.user.id),
-              name: opts.user.name,
-              displayName: opts.user.displayName
-            },
-            pubKeyCredParams: opts.pubKeyCredParams,
-            authenticatorSelection: opts.authenticatorSelection,
-            timeout: opts.timeout
+      return withBtnLock('bioReg', async () => {
+        try {
+          const opts = await api('/api/auth/webauthn/register/options', 'POST', {});
+          const cred = await navigator.credentials.create({
+            publicKey: {
+              challenge: b64UrlToBuf(opts.challenge),
+              rp: opts.rp,
+              user: {
+                id: b64UrlToBuf(opts.user.id),
+                name: opts.user.name,
+                displayName: opts.user.displayName
+              },
+              pubKeyCredParams: opts.pubKeyCredParams,
+              authenticatorSelection: opts.authenticatorSelection,
+              timeout: opts.timeout
+            }
+          });
+          if (!cred || !cred.response || typeof cred.response.getPublicKey !== 'function') {
+            throw new Error('Tu navegador no permite exportar la llave pública biométrica.');
           }
-        });
-        if (!cred || !cred.response || typeof cred.response.getPublicKey !== 'function') {
-          throw new Error('Tu navegador no permite exportar la llave pública biométrica.');
+          const spki = cred.response.getPublicKey();
+          if (!spki) {
+            throw new Error('No se obtuvo la llave pública del autenticador.');
+          }
+          const label = document.getElementById('cfgBioLabel').value.trim() || 'Mi Dispositivo';
+          const verified = await api('/api/auth/webauthn/register/verify', 'POST', {
+            challengeToken: opts.challengeToken,
+            credentialId: bufToB64Url(cred.rawId),
+            clientDataJSON: bufToB64Url(cred.response.clientDataJSON),
+            publicKeySpki: bufToB64Url(spki),
+            label
+          });
+          saasState.user = verified.user;
+          clearInputs(['cfgBioLabel']);
+          renderBiometricPanel();
+          showToast('Huella / Face ID activado en este dispositivo.', 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo activar la biometría.', 'error');
         }
-        const spki = cred.response.getPublicKey();
-        if (!spki) {
-          throw new Error('No se obtuvo la llave pública del autenticador.');
-        }
-        const label = document.getElementById('cfgBioLabel').value.trim() || 'Mi Dispositivo';
-        const verified = await api('/api/auth/webauthn/register/verify', 'POST', {
-          challengeToken: opts.challengeToken,
-          credentialId: bufToB64Url(cred.rawId),
-          clientDataJSON: bufToB64Url(cred.response.clientDataJSON),
-          publicKeySpki: bufToB64Url(spki),
-          label
-        });
-        saasState.user = verified.user;
-        clearInputs(['cfgBioLabel']);
-        renderBiometricPanel();
-        showToast('Huella / Face ID activado en este dispositivo.', 'success');
-      } catch (err) {
-        showToast(err.message || 'No se pudo activar la biometría.', 'error');
-      }
+      });
     }
 
     async function deleteBiometricPasskey(credentialId) {
       if (!confirm('¿Quitar este acceso biométrico?')) return;
-      try {
-        const res = await api('/api/auth/webauthn/delete', 'POST', { credentialId });
-        saasState.user = res.user;
-        renderBiometricPanel();
-        showToast('Acceso biométrico eliminado.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`bioDel:${credentialId}`, async () => {
+        try {
+          const res = await api('/api/auth/webauthn/delete', 'POST', { credentialId });
+          saasState.user = res.user;
+          renderBiometricPanel();
+          showToast('Acceso biométrico eliminado.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function loginWithBiometrics() {
@@ -2966,87 +3074,98 @@
         showSaasAuthOverlay('La biometría requiere https:// o http://localhost:3000.');
         return;
       }
-      try {
-        const opts = await api('/api/auth/webauthn/login/options', 'POST', {});
-        const assertion = await navigator.credentials.get({
-          publicKey: {
-            challenge: b64UrlToBuf(opts.challenge),
-            rpId: opts.rpId,
-            timeout: opts.timeout,
-            userVerification: opts.userVerification
-          }
-        });
-        const res = await api('/api/auth/webauthn/login/verify', 'POST', {
-          challengeToken: opts.challengeToken,
-          credentialId: bufToB64Url(assertion.rawId),
-          clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
-          authenticatorData: bufToB64Url(assertion.response.authenticatorData),
-          signature: bufToB64Url(assertion.response.signature)
-        });
-        if (res.token) localStorage.setItem(SESSION_STORAGE_KEY, res.token);
-        saasState.user = res.user;
-        saasState.isAdmin = false;
-        document.getElementById('saasAuthOverlay').style.display = 'none';
-        document.getElementById('mainAppContainer').style.display = 'block';
-        const stateData = await api('/api/state');
-        render(stateData);
-      } catch (err) {
-        showSaasAuthOverlay(err.message || 'No se pudo validar la huella / Face ID.');
-      }
+      return withBtnLock('bioLogin', async () => {
+        try {
+          const opts = await api('/api/auth/webauthn/login/options', 'POST', {});
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              challenge: b64UrlToBuf(opts.challenge),
+              rpId: opts.rpId,
+              timeout: opts.timeout,
+              userVerification: opts.userVerification
+            }
+          });
+          const res = await api('/api/auth/webauthn/login/verify', 'POST', {
+            challengeToken: opts.challengeToken,
+            credentialId: bufToB64Url(assertion.rawId),
+            clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
+            authenticatorData: bufToB64Url(assertion.response.authenticatorData),
+            signature: bufToB64Url(assertion.response.signature)
+          });
+          if (res.token) localStorage.setItem(SESSION_STORAGE_KEY, res.token);
+          saasState.user = res.user;
+          saasState.isAdmin = false;
+          document.getElementById('saasAuthOverlay').style.display = 'none';
+          document.getElementById('mainAppContainer').style.display = 'block';
+          const stateData = await api('/api/state');
+          render(stateData);
+        } catch (err) {
+          showSaasAuthOverlay(err.message || 'No se pudo validar la huella / Face ID.');
+        }
+      }, 'Verificando...');
     }
 
     async function submitSaasLogin() {
-      const identifier = document.getElementById('saasLoginId').value.trim();
-      const pin = document.getElementById('saasLoginPin').value;
-      try {
-        const data = await api('/api/auth/login', 'POST', { identifier, pin });
-        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
-        saasState.user = data.user;
-        saasState.isAdmin = false;
-        document.getElementById('saasAuthOverlay').style.display = 'none';
-        document.getElementById('mainAppContainer').style.display = 'block';
-        const stateData = await api('/api/state');
-        render(stateData);
-      } catch (err) {
-        showSaasAuthOverlay(err.message);
-      }
+      return withBtnLock('saasLogin', async () => {
+        const identifier = document.getElementById('saasLoginId').value.trim();
+        const pin = document.getElementById('saasLoginPin').value;
+        try {
+          const data = await api('/api/auth/login', 'POST', { identifier, pin });
+          if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+          saasState.user = data.user;
+          saasState.isAdmin = false;
+          document.getElementById('saasLoginPin').value = '';
+          document.getElementById('saasAuthOverlay').style.display = 'none';
+          document.getElementById('mainAppContainer').style.display = 'block';
+          const stateData = await api('/api/state');
+          render(stateData);
+        } catch (err) {
+          showSaasAuthOverlay(err.message);
+        }
+      }, 'Entrando...');
     }
 
     async function submitSaasRegister() {
-      try {
-        const data = await api('/api/auth/register', 'POST', {
-          name: document.getElementById('saasRegName').value,
-          phone: document.getElementById('saasRegPhone').value,
-          email: document.getElementById('saasRegEmail').value,
-          pin: document.getElementById('saasRegPin').value
-        });
-        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
-        saasState.user = data.user;
-        saasState.isAdmin = false;
-        document.getElementById('saasAuthOverlay').style.display = 'none';
-        document.getElementById('mainAppContainer').style.display = 'block';
-        const stateData = await api('/api/state');
-        render(stateData);
-        showToast('¡Cuenta creada con 7 días de prueba! Personaliza tus cuentas abajo o en Personalizar.', 'success');
-      } catch (err) {
-        showSaasAuthOverlay(err.message);
-      }
+      return withBtnLock('saasRegister', async () => {
+        try {
+          const data = await api('/api/auth/register', 'POST', {
+            name: document.getElementById('saasRegName').value,
+            phone: document.getElementById('saasRegPhone').value,
+            email: document.getElementById('saasRegEmail').value,
+            pin: document.getElementById('saasRegPin').value
+          });
+          if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+          saasState.user = data.user;
+          saasState.isAdmin = false;
+          clearInputs(['saasRegPin']);
+          document.getElementById('saasAuthOverlay').style.display = 'none';
+          document.getElementById('mainAppContainer').style.display = 'block';
+          const stateData = await api('/api/state');
+          render(stateData);
+          showToast('¡Cuenta creada con 7 días de prueba! Personaliza tus cuentas abajo o en Personalizar.', 'success');
+        } catch (err) {
+          showSaasAuthOverlay(err.message);
+        }
+      }, 'Creando cuenta...');
     }
 
     async function submitAdminLogin() {
-      try {
-        const pin = document.getElementById('saasAdminPin').value;
-        const data = await api('/api/admin/login', 'POST', { pin });
-        if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
-        saasState.isAdmin = true;
-        saasState.user = null;
-        document.getElementById('saasAuthOverlay').style.display = 'none';
-        document.getElementById('mainAppContainer').style.display = 'none';
-        document.getElementById('adminPanel').style.display = 'block';
-        await loadAdminOverview();
-      } catch (err) {
-        showSaasAuthOverlay(err.message);
-      }
+      return withBtnLock('adminLogin', async () => {
+        try {
+          const pin = document.getElementById('saasAdminPin').value;
+          const data = await api('/api/admin/login', 'POST', { pin });
+          if (data.token) localStorage.setItem(SESSION_STORAGE_KEY, data.token);
+          saasState.isAdmin = true;
+          saasState.user = null;
+          document.getElementById('saasAdminPin').value = '';
+          document.getElementById('saasAuthOverlay').style.display = 'none';
+          document.getElementById('mainAppContainer').style.display = 'none';
+          document.getElementById('adminPanel').style.display = 'block';
+          await loadAdminOverview();
+        } catch (err) {
+          showSaasAuthOverlay(err.message);
+        }
+      }, 'Entrando...');
     }
 
     async function logoutSaas() {
@@ -3055,6 +3174,7 @@
       saasState.user = null;
       saasState.isAdmin = false;
       currentData = null;
+      clearInputs(['saasLoginPin', 'saasAdminPin', 'saasGeminiKeyInput']);
       showSaasAuthOverlay();
     }
 
@@ -3069,26 +3189,30 @@
     }
 
     async function saasRegenerateLinkCode() {
-      try {
-        const data = await api('/api/user/telegram/regenerate', 'POST', {});
-        saasState.user = data.user;
-        renderSaasUserUi();
-        showToast('Nuevo código de vinculación generado.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('regenLink', async () => {
+        try {
+          const data = await api('/api/user/telegram/regenerate', 'POST', {});
+          saasState.user = data.user;
+          renderSaasUserUi();
+          showToast('Nuevo código de vinculación generado.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function saasUnlinkChat(chatId) {
       if (!confirm(`¿Desvincular chat ${chatId}?`)) return;
-      try {
-        const data = await api('/api/user/telegram/unlink', 'POST', { chatId });
-        saasState.user = data.user;
-        renderSaasUserUi();
-        showToast('Chat desvinculado.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`unlink:${chatId}`, async () => {
+        try {
+          const data = await api('/api/user/telegram/unlink', 'POST', { chatId });
+          saasState.user = data.user;
+          renderSaasUserUi();
+          showToast('Chat desvinculado.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function saasSaveGeminiKey() {
@@ -3097,51 +3221,59 @@
         showToast('Pega primero tu API Key de Gemini.', 'error');
         return;
       }
-      try {
-        const data = await api('/api/user/gemini', 'POST', { apiKey });
-        saasState.user = data.user;
-        document.getElementById('saasGeminiKeyInput').value = '';
-        renderSaasUserUi();
-        showToast('Clave Gemini guardada y cifrada.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('saveGem', async () => {
+        try {
+          const data = await api('/api/user/gemini', 'POST', { apiKey });
+          saasState.user = data.user;
+          document.getElementById('saasGeminiKeyInput').value = '';
+          renderSaasUserUi();
+          showToast('Clave Gemini guardada y cifrada.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function saasTestGeminiKey() {
-      try {
-        const data = await api('/api/user/gemini/test', 'POST', {});
-        showToast(data.message || 'Clave válida.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('testGem', async () => {
+        try {
+          const data = await api('/api/user/gemini/test', 'POST', {});
+          showToast(data.message || 'Clave válida.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }, 'Probando...');
     }
 
     async function saasDeleteGeminiKey() {
       if (!confirm('¿Eliminar tu clave Gemini guardada?')) return;
-      try {
-        const data = await api('/api/user/gemini', 'POST', { apiKey: '' });
-        saasState.user = data.user;
-        renderSaasUserUi();
-        showToast('Clave Gemini eliminada.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('delGem', async () => {
+        try {
+          const data = await api('/api/user/gemini', 'POST', { apiKey: '' });
+          saasState.user = data.user;
+          renderSaasUserUi();
+          showToast('Clave Gemini eliminada.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function saasSubmitPaymentReport() {
-      try {
-        await api('/api/billing/report', 'POST', {
-          requestedTier: document.getElementById('saasPayTier').value,
-          paymentMethod: document.getElementById('saasPayMethod').value,
-          reference: document.getElementById('saasPayRef').value,
-          note: document.getElementById('saasPayNote').value
-        });
-        clearInputs(['saasPayRef', 'saasPayNote']);
-        showToast('Comprobante enviado al administrador para aprobación.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('payReport', async () => {
+        try {
+          await api('/api/billing/report', 'POST', {
+            requestedTier: document.getElementById('saasPayTier').value,
+            paymentMethod: document.getElementById('saasPayMethod').value,
+            reference: document.getElementById('saasPayRef').value,
+            note: document.getElementById('saasPayNote').value
+          });
+          clearInputs(['saasPayRef', 'saasPayNote']);
+          showToast('Comprobante enviado al administrador para aprobación.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }, 'Enviando...');
     }
 
     async function loadAdminOverview() {
@@ -3214,6 +3346,7 @@
                     <td>
                       <div style="display:flex; gap:4px; flex-wrap:wrap;">
                         <button type="button" class="small" onclick="adminExtendYear('${escHtml(u.id)}')">+1 Año</button>
+                        <button type="button" class="small secondary" onclick="adminResetUserPin('${escHtml(u.id)}', '${escHtml(u.name)}')">Clave</button>
                         <button type="button" class="small secondary" onclick="adminToggleSuspend('${escHtml(u.id)}', '${escHtml(u.planStatus)}')">${u.planStatus === 'suspended' ? 'Reactivar' : 'Suspender'}</button>
                       </div>
                     </td>
@@ -3227,90 +3360,117 @@
     }
 
     async function adminSaveBillingSettings() {
-      try {
-        await api('/api/admin/billing-settings', 'POST', {
-          telegramHandle: document.getElementById('admBillTelegram').value,
-          whatsapp: document.getElementById('admBillWhatsapp').value,
-          pagoMovil: document.getElementById('admBillPagoMovil').value,
-          binance: document.getElementById('admBillBinance').value,
-          zelle: document.getElementById('admBillZelle').value,
-          instructions: document.getElementById('admBillNote').value
-        });
-        showToast('Datos de cobro y Telegram guardados.', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('admBilling', async () => {
+        try {
+          await api('/api/admin/billing-settings', 'POST', {
+            telegramHandle: document.getElementById('admBillTelegram').value,
+            whatsapp: document.getElementById('admBillWhatsapp').value,
+            pagoMovil: document.getElementById('admBillPagoMovil').value,
+            binance: document.getElementById('admBillBinance').value,
+            zelle: document.getElementById('admBillZelle').value,
+            instructions: document.getElementById('admBillNote').value
+          });
+          showToast('Datos de cobro y Telegram guardados.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }, 'Guardando...');
     }
 
     async function adminCreateUser() {
-      try {
-        await api('/api/admin/users/create', 'POST', {
-          name: document.getElementById('admNewName').value,
-          phone: document.getElementById('admNewPhone').value,
-          email: document.getElementById('admNewEmail').value,
-          pin: document.getElementById('admNewPin').value,
-          planTier: document.getElementById('admNewTier').value,
-          activeDays: Number(document.getElementById('admNewDays').value)
-        });
-        clearInputs(['admNewName', 'admNewPhone', 'admNewEmail', 'admNewPin']);
-        showToast('Cliente creado correctamente.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock('admCreateUser', async () => {
+        try {
+          await api('/api/admin/users/create', 'POST', {
+            name: document.getElementById('admNewName').value,
+            phone: document.getElementById('admNewPhone').value,
+            email: document.getElementById('admNewEmail').value,
+            pin: document.getElementById('admNewPin').value,
+            planTier: document.getElementById('admNewTier').value,
+            activeDays: Number(document.getElementById('admNewDays').value)
+          });
+          clearInputs(['admNewName', 'admNewPhone', 'admNewEmail', 'admNewPin']);
+          showToast('Cliente creado correctamente.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }, 'Creando...');
     }
 
     async function adminChangeUserTier(userId, planTier) {
-      try {
-        await api('/api/admin/users/update', 'POST', { userId, planTier });
-        showToast('Plan actualizado.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`admTier:${userId}`, async () => {
+        try {
+          await api('/api/admin/users/update', 'POST', { userId, planTier });
+          showToast('Plan actualizado.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function adminExtendYear(userId) {
-      try {
-        await api('/api/admin/users/update', 'POST', { userId, planStatus: 'active', addDays: 365 });
-        showToast('Suscripción activada / extendida +365 días.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`admYear:${userId}`, async () => {
+        try {
+          await api('/api/admin/users/update', 'POST', { userId, planStatus: 'active', addDays: 365 });
+          showToast('Suscripción activada / extendida +365 días.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+
+    async function adminResetUserPin(userId, userName) {
+      const newPin = prompt(`Nueva clave para ${userName} (mín. 6 caracteres y 1 símbolo /*-+):`, '');
+      if (!newPin) return;
+      return withBtnLock(`admPin:${userId}`, async () => {
+        try {
+          await api('/api/admin/users/update', 'POST', { userId, newPin });
+          showToast(`Clave actualizada para ${userName}.`, 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function adminToggleSuspend(userId, currentStatus) {
       const nextStatus = currentStatus === 'suspended' ? 'active' : 'suspended';
-      try {
-        await api('/api/admin/users/update', 'POST', { userId, planStatus: nextStatus });
-        showToast(nextStatus === 'suspended' ? 'Cliente suspendido.' : 'Cliente reactivado.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`admSusp:${userId}`, async () => {
+        try {
+          await api('/api/admin/users/update', 'POST', { userId, planStatus: nextStatus });
+          showToast(nextStatus === 'suspended' ? 'Cliente suspendido.' : 'Cliente reactivado.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function adminApprovePayment(requestId) {
-      try {
-        await api('/api/admin/payments/approve', 'POST', { requestId, days: 365 });
-        showToast('Pago aprobado y cliente activado por 1 año.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`admAppr:${requestId}`, async () => {
+        try {
+          await api('/api/admin/payments/approve', 'POST', { requestId, days: 365 });
+          showToast('Pago aprobado y cliente activado por 1 año.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }, 'Aprobando...');
     }
 
     async function adminRejectPayment(requestId) {
       const note = prompt('Motivo de rechazo (opcional):', '');
       if (note === null) return;
-      try {
-        await api('/api/admin/payments/reject', 'POST', { requestId, adminNote: note });
-        showToast('Pago rechazado.', 'success');
-        await loadAdminOverview();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      return withBtnLock(`admRej:${requestId}`, async () => {
+        try {
+          await api('/api/admin/payments/reject', 'POST', { requestId, adminNote: note });
+          showToast('Pago rechazado.', 'success');
+          await loadAdminOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     }
 
     async function boot() {

@@ -216,6 +216,11 @@ async function run() {
     const doubleSlashRes = await invoke(handler, 'GET', '//');
     assert.strictEqual(doubleSlashRes.status, 200);
 
+    // Healthcheck público para Render / Koyeb / Railway
+    const healthRes = await invoke(handler, 'GET', '/api/health');
+    assert.strictEqual(healthRes.status, 200);
+    assert.strictEqual(JSON.parse(healthRes.raw).ok, true);
+
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {

@@ -285,6 +285,10 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         return await cronHandler(req, res);
       }
 
+      if (req.method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, { ok: true, saasMode });
+      }
+
       if (req.method === 'GET' && !pathname.startsWith('/api/')) {
         return serveStatic(res, pathname);
       }
@@ -934,9 +938,11 @@ function createAppServer(dataFilePath = null, options = {}) {
 if (require.main === module) {
   loadEnvFile();
   const port = Number(process.env.PORT) || 3000;
+  const host = (process.env.HOST || '0.0.0.0').trim();
   const server = createAppServer();
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`Asistente Financiero escuchando en http://127.0.0.1:${port}`);
+  server.listen(port, host, () => {
+    const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
+    console.log(`Asistente Financiero escuchando en http://${displayHost}:${port} (host ${host})`);
   });
 }
 
