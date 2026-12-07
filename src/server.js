@@ -215,6 +215,61 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     return (process.env.ADMIN_PIN || process.env.DASHBOARD_PIN || '').trim();
   };
 
+  const resolveAdminContact = () => {
+    const rawPhone = String(options.adminPhone !== undefined ? options.adminPhone : (process.env.ADMIN_PHONE || '')).trim();
+    const rawEmail = String(options.adminEmail !== undefined ? options.adminEmail : (process.env.ADMIN_EMAIL || '')).trim();
+    let adminPhone = '';
+    let adminEmail = '';
+    try { if (rawPhone) adminPhone = tenantStore.normalizePhone(rawPhone); } catch (_) {}
+    try { if (rawEmail) adminEmail = tenantStore.normalizeEmail(rawEmail); } catch (_) {}
+    return { adminPhone, adminEmail };
+  };
+
+  const isUserAdminAccount = (user) => {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    const { adminPhone, adminEmail } = resolveAdminContact();
+    if (adminPhone && user.phone && String(user.phone) === adminPhone) return true;
+    if (adminEmail && user.email && String(user.email).toLowerCase() === adminEmail.toLowerCase()) return true;
+    return false;
+  };
+
+  const withUserAdminFlag = (safeUser) => {
+    if (!safeUser) return null;
+    const adminFlag = isUserAdminAccount(safeUser);
+    return { ...safeUser, role: adminFlag ? 'admin' : (safeUser.role || 'user'), isAdmin: adminFlag };
+  };
+
+  const notifyOwnerSafely = async (text, payload) => {
+    try {
+      if (typeof options.notifyOwnerFn === 'function') {
+        await options.notifyOwnerFn(text, payload);
+        return;
+      }
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const ownerChatId = (process.env.OWNER_TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
+      if (botToken && ownerChatId) {
+        await sendTelegramMessage(botToken, ownerChatId, text);
+      }
+    } catch (_) {}
+  };
+
+  const notifyUserTelegramSafely = async (user, text) => {
+    try {
+      const chatIds = Array.isArray(user && user.telegramChatIds) ? user.telegramChatIds : [];
+      if (!chatIds.length) return;
+      if (typeof options.notifyUserFn === 'function') {
+        for (const cid of chatIds) await options.notifyUserFn(cid, text, user);
+        return;
+      }
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      if (!botToken) return;
+      for (const cid of chatIds) {
+        await sendTelegramMessage(botToken, cid, text);
+      }
+    } catch (_) {}
+  };
+
   const resolvePin = () => {
     if (options.dashboardPin !== undefined) return String(options.dashboardPin || '').trim();
     if (forceLocalFile) return '';
@@ -306,14 +361,15 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         if (req.method === 'GET' && pathname === '/api/auth/status') {
           let user = null;
           if (session && session.role === 'user' && session.userId) {
-            user = await tenantStore.getUserById(session.userId, tenantOpts);
+            user = withUserAdminFlag(await tenantStore.getUserById(session.userId, tenantOpts));
           }
+          const isAdmin = Boolean(session && (session.role === 'admin' || (user && user.isAdmin)));
           const billingInfo = await tenantStore.getBillingSettings(tenantOpts);
           return sendJson(res, 200, {
             saasMode: true,
             allowPublicRegister,
             authenticated: Boolean(user),
-            isAdmin: Boolean(session && session.role === 'admin'),
+            isAdmin,
             user,
             adminConfigured: Boolean(adminPin),
             plans,
@@ -324,6 +380,43 @@ function createRequestHandler(dataFilePath = null, options = {}) {
 
         if (req.method === 'POST' && pathname === '/api/auth/logout') {
           return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildSessionCookie('', 0) });
+        }
+
+        if (req.method === 'POST' && pathname === '/api/auth/request-access') {
+          const clientIp = getClientIp(req);
+          const rate = await security.checkPinRateLimit(`reg_${clientIp}`, securityOpts);
+          if (!rate.allowed) {
+            return sendJson(res, 429, { error: 'Demasiadas solicitudes seguidas. Intenta en unos minutos.', code: 'RATE_LIMITED' });
+          }
+          const body = await readJsonBody(req);
+          const requestDoc = await tenantStore.createAccessRequest({
+            name: body.name,
+            phone: body.phone,
+            email: body.email,
+            pin: body.pin,
+            requestedTier: body.requestedTier,
+            requestedCycle: body.requestedCycle,
+            paymentMethod: body.paymentMethod,
+            reference: body.reference,
+            note: body.note
+          }, tenantOpts);
+
+          const cycleLabel = requestDoc.requestedCycle === 'annual'
+            ? '1 año'
+            : (requestDoc.requestedCycle === 'monthly' ? '1 mes' : '7 días gratis');
+          const planInfo = plans[requestDoc.requestedTier] || plans.basic;
+          const notifyText = [
+            '🆕 *Nueva solicitud de acceso*',
+            `• Nombre: *${requestDoc.name}*`,
+            `• Contacto: ${requestDoc.phone || requestDoc.email}`,
+            `• Plan: *${planInfo.label}* · Tiempo: *${cycleLabel}*`,
+            requestDoc.reference ? `• Pago (${requestDoc.paymentMethod}): Ref \`${requestDoc.reference}\`` : '• Sin comprobante previo (revisar)',
+            requestDoc.note ? `• Nota: ${requestDoc.note}` : '',
+            'Entra al *Panel Admin* para aprobar con un toque.'
+          ].filter(Boolean).join('\n');
+          await notifyOwnerSafely(notifyText, requestDoc);
+          await security.appendSecurityLog('ACCESS_REQUESTED', `Solicitud de ${requestDoc.name} (${requestDoc.phone || requestDoc.email})`, securityOpts);
+          return sendJson(res, 200, { ok: true, request: requestDoc });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/register') {
@@ -383,8 +476,9 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             });
           }
           await security.resetPinFailures(`login_${clientIp}`, securityOpts);
-          const token = signSessionToken({ userId: user.id, role: 'user' }, authSecret);
-          return sendJson(res, 200, { ok: true, token, user }, {
+          const safeLogged = withUserAdminFlag(user);
+          const token = signSessionToken({ userId: safeLogged.id, role: 'user' }, authSecret);
+          return sendJson(res, 200, { ok: true, token, user: safeLogged, isAdmin: safeLogged.isAdmin }, {
             'Set-Cookie': buildSessionCookie(token)
           });
         }
@@ -432,9 +526,9 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             previousCounter: Number(found.passkey.counter || 0)
           });
           await tenantStore.updatePasskeyCounter(found.user.id, found.passkey.id, check.counter, tenantOpts);
-          const safeUser = tenantStore.sanitizeUser(found.user);
+          const safeUser = withUserAdminFlag(tenantStore.sanitizeUser(found.user));
           const token = signSessionToken({ userId: safeUser.id, role: 'user' }, authSecret);
-          return sendJson(res, 200, { ok: true, token, user: safeUser }, {
+          return sendJson(res, 200, { ok: true, token, user: safeUser, isAdmin: safeUser.isAdmin }, {
             'Set-Cookie': buildSessionCookie(token)
           });
         }
@@ -468,16 +562,29 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         }
 
         if (pathname.startsWith('/api/admin/')) {
-          if (!session || session.role !== 'admin') {
+          let adminAuthorized = Boolean(session && session.role === 'admin');
+          if (!adminAuthorized && session && session.role === 'user' && session.userId) {
+            const callerRaw = await tenantStore.getRawUserById(session.userId, tenantOpts);
+            adminAuthorized = isUserAdminAccount(callerRaw);
+          }
+          if (!adminAuthorized) {
             return sendJson(res, 403, { error: 'Se requiere sesión de administrador.', code: 'ADMIN_REQUIRED' });
           }
           if (req.method === 'GET' && pathname === '/api/admin/overview') {
-            const [users, payments, billingInfo] = await Promise.all([
+            const [users, payments, accessRequests, billingInfo] = await Promise.all([
               tenantStore.listUsers(tenantOpts),
               tenantStore.listPaymentRequests(tenantOpts),
+              tenantStore.listAccessRequests(tenantOpts),
               tenantStore.getBillingSettings(tenantOpts)
             ]);
-            return sendJson(res, 200, { users, payments, plans, botUsername, billingInfo });
+            return sendJson(res, 200, {
+              users: users.map(withUserAdminFlag),
+              payments,
+              accessRequests,
+              plans,
+              botUsername,
+              billingInfo
+            });
           }
           if (req.method === 'POST' && pathname === '/api/admin/billing-settings') {
             const body = await readJsonBody(req);
@@ -515,11 +622,17 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           }
           if (req.method === 'POST' && pathname === '/api/admin/payments/approve') {
             const body = await readJsonBody(req);
+            const resolvedDays = Math.max(1, Math.round(Number(body.days) || 365));
             const result = await tenantStore.approvePaymentRequest(body.requestId, {
               adminNote: body.adminNote,
-              days: Number(body.days) || 365
+              days: resolvedDays
             }, tenantOpts);
-            await security.appendSecurityLog('ADMIN_PAYMENT_APPROVED', `Pago ${body.requestId} aprobado para ${result.user.id}`, securityOpts);
+            await security.appendSecurityLog('ADMIN_PAYMENT_APPROVED', `Pago ${body.requestId} aprobado (+${resolvedDays}d) para ${result.user.id}`, securityOpts);
+            const periodTxt = resolvedDays >= 360 ? '1 año' : (resolvedDays >= 28 ? '1 mes' : `${resolvedDays} días`);
+            await notifyUserTelegramSafely(
+              result.user,
+              `✅ *¡Pago confirmado!*\nSe activó tu acceso por *${periodTxt}* (${result.user.planTier === 'pro_byok' ? 'Plan Pro' : 'Plan Básico'}).\nVence el: ${String(result.user.expiresAt || '').slice(0, 10)}`
+            );
             return sendJson(res, 200, { ok: true, ...result });
           }
           if (req.method === 'POST' && pathname === '/api/admin/payments/reject') {
@@ -528,6 +641,24 @@ function createRequestHandler(dataFilePath = null, options = {}) {
               adminNote: body.adminNote
             }, tenantOpts);
             return sendJson(res, 200, { ok: true, payment });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/requests/approve') {
+            const body = await readJsonBody(req);
+            const resolvedDays = Number(body.days) || undefined;
+            const result = await tenantStore.approveAccessRequest(body.requestId, {
+              days: resolvedDays,
+              planTier: body.planTier,
+              adminNote: body.adminNote
+            }, tenantOpts);
+            await security.appendSecurityLog('ADMIN_ACCESS_APPROVED', `Solicitud ${body.requestId} aprobada (+${result.request.approvedDays}d) -> ${result.user.id}`, securityOpts);
+            return sendJson(res, 200, { ok: true, ...result });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/requests/reject') {
+            const body = await readJsonBody(req);
+            const request = await tenantStore.rejectAccessRequest(body.requestId, {
+              adminNote: body.adminNote
+            }, tenantOpts);
+            return sendJson(res, 200, { ok: true, request });
           }
           return sendJson(res, 404, { error: 'Ruta de administrador no encontrada.' });
         }
@@ -541,7 +672,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         if (!rawUser) {
           return sendJson(res, 401, { error: 'Tu sesión expiró o la cuenta no existe.', code: 'AUTH_REQUIRED' });
         }
-        const safeUser = tenantStore.sanitizeUser(rawUser);
+        const safeUser = withUserAdminFlag(tenantStore.sanitizeUser(rawUser));
         const license = isLicenseActive(rawUser);
 
         const readTenantState = () => tenantStore.loadUserLedger(rawUser.id, tenantOpts);
@@ -549,7 +680,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
 
         if (req.method === 'GET' && pathname === '/api/auth/me') {
           const billingInfo = await tenantStore.getBillingSettings(tenantOpts);
-          return sendJson(res, 200, { user: safeUser, license, plans, botUsername, billingInfo });
+          return sendJson(res, 200, { user: safeUser, isAdmin: safeUser.isAdmin, license, plans, botUsername, billingInfo });
         }
 
         if (req.method === 'GET' && pathname === '/api/security/logs') {
@@ -572,14 +703,17 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         if (req.method === 'POST' && pathname === '/api/billing/report') {
           const body = await readJsonBody(req);
           const tier = normalizeTier(body.requestedTier || 'basic');
+          const billingCycle = String(body.billingCycle || 'annual').toLowerCase() === 'monthly' ? 'monthly' : 'annual';
           const planInfo = plans[tier] || plans.basic;
           const userState = await readTenantState();
           const bcvRate = Number(userState.bcvRate) || 0;
-          const amountUsd = Number(planInfo.annualUsd) || 7;
+          const amountUsd = billingCycle === 'monthly' ? (Number(planInfo.monthlyUsd) || 1) : (Number(planInfo.annualUsd) || 7);
           const amountBs = bcvRate > 0 ? engine.round2(amountUsd * bcvRate) : 0;
           const payment = await tenantStore.createPaymentRequest({
             userId: rawUser.id,
             requestedTier: tier,
+            billingCycle,
+            requestedDays: billingCycle === 'monthly' ? 30 : 365,
             amountUsd,
             amountBs,
             bcvRate,
@@ -591,23 +725,12 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const notifyText = [
             '💳 *Nuevo pago reportado*',
             `• Cliente: *${safeUser.name}* (${safeUser.phone || safeUser.email})`,
-            `• Plan: *${planInfo.label}* ($${amountUsd}${amountBs > 0 ? ` / ${amountBs} Bs` : ''})`,
+            `• Plan: *${planInfo.label}* (${billingCycle === 'monthly' ? '1 mes' : '1 año'} · $${amountUsd}${amountBs > 0 ? ` / ${amountBs} Bs` : ''})`,
             `• Método: ${payment.paymentMethod} · Ref: \`${payment.reference}\``,
             payment.note ? `• Nota: ${payment.note}` : ''
           ].filter(Boolean).join('\n');
 
-          try {
-            if (typeof options.notifyOwnerFn === 'function') {
-              await options.notifyOwnerFn(notifyText, payment);
-            } else {
-              const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-              const ownerChatId = (process.env.OWNER_TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
-              if (botToken && ownerChatId) {
-                await sendTelegramMessage(botToken, ownerChatId, notifyText);
-              }
-            }
-          } catch (_) {}
-
+          await notifyOwnerSafely(notifyText, payment);
           return sendJson(res, 200, { ok: true, payment });
         }
 
@@ -616,7 +739,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             readTenantState(),
             tenantStore.getBillingSettings(tenantOpts)
           ]);
-          return sendJson(res, 200, { ...buildStateResponse(state), user: safeUser, license, billingInfo });
+          return sendJson(res, 200, { ...buildStateResponse(state), user: safeUser, isAdmin: safeUser.isAdmin, license, billingInfo });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/webauthn/register/options') {

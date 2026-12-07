@@ -4,6 +4,7 @@ const PLAN_CATALOG = {
   basic: {
     tier: 'basic',
     label: 'Básico',
+    monthlyUsd: 1,
     annualUsd: 7,
     aiEnabled: false,
     description: 'Panel web bimoneda completo, cuentas y categorías propias, gráficos, bot con comandos rápidos y check-in diario.'
@@ -11,6 +12,7 @@ const PLAN_CATALOG = {
   pro_byok: {
     tier: 'pro_byok',
     label: 'Pro (Tu API Gemini)',
+    monthlyUsd: 2,
     annualUsd: 12,
     aiEnabled: true,
     byok: true,
@@ -19,6 +21,7 @@ const PLAN_CATALOG = {
   pro_managed: {
     tier: 'pro_managed',
     label: 'Pro Todo Incluido',
+    monthlyUsd: 3,
     annualUsd: 20,
     aiEnabled: true,
     byok: false,
@@ -28,14 +31,17 @@ const PLAN_CATALOG = {
 };
 
 function getPlanCatalog() {
+  const basicMonthly = Number(process.env.PLAN_PRICE_BASIC_MONTHLY_USD) || PLAN_CATALOG.basic.monthlyUsd;
   const basicPrice = Number(process.env.PLAN_PRICE_BASIC_USD) || PLAN_CATALOG.basic.annualUsd;
+  const byokMonthly = Number(process.env.PLAN_PRICE_PRO_BYOK_MONTHLY_USD) || PLAN_CATALOG.pro_byok.monthlyUsd;
   const byokPrice = Number(process.env.PLAN_PRICE_PRO_BYOK_USD) || PLAN_CATALOG.pro_byok.annualUsd;
+  const managedMonthly = Number(process.env.PLAN_PRICE_PRO_MANAGED_MONTHLY_USD) || PLAN_CATALOG.pro_managed.monthlyUsd;
   const managedPrice = Number(process.env.PLAN_PRICE_PRO_MANAGED_USD) || PLAN_CATALOG.pro_managed.annualUsd;
   const dailyLimit = Number(process.env.PRO_MANAGED_DAILY_LIMIT) || PLAN_CATALOG.pro_managed.dailyAiLimit;
   return {
-    basic: { ...PLAN_CATALOG.basic, annualUsd: basicPrice },
-    pro_byok: { ...PLAN_CATALOG.pro_byok, annualUsd: byokPrice },
-    pro_managed: { ...PLAN_CATALOG.pro_managed, annualUsd: managedPrice, dailyAiLimit: dailyLimit }
+    basic: { ...PLAN_CATALOG.basic, monthlyUsd: basicMonthly, annualUsd: basicPrice },
+    pro_byok: { ...PLAN_CATALOG.pro_byok, monthlyUsd: byokMonthly, annualUsd: byokPrice },
+    pro_managed: { ...PLAN_CATALOG.pro_managed, monthlyUsd: managedMonthly, annualUsd: managedPrice, dailyAiLimit: dailyLimit }
   };
 }
 

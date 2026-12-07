@@ -23,6 +23,7 @@ const COLLECTIONS = {
   telegramLinks: 'telegram_links',
   linkCodes: 'link_codes',
   payments: 'payment_requests',
+  accessRequests: 'access_requests',
   settings: 'saas_settings',
   drafts: 'pending_confirmations'
 };
@@ -220,7 +221,7 @@ async function createUser(input = {}, opts = {}) {
     }
   }
 
-  const pinHash = hashPassword(input.pin);
+  const pinHash = input.pinHash ? String(input.pinHash) : hashPassword(input.pin);
   const userId = `usr_${crypto.randomBytes(6).toString('hex')}`;
   const linkCode = await allocateUniqueLinkCode(store);
   const now = new Date();
@@ -515,6 +516,10 @@ async function createPaymentRequest(input = {}, opts = {}) {
     throw err;
   }
   const reqId = `pay_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const billingCycle = ['trial_7d', 'monthly', 'annual'].includes(String(input.billingCycle || '').toLowerCase())
+    ? String(input.billingCycle).toLowerCase()
+    : 'annual';
+  const defaultDays = billingCycle === 'monthly' ? 30 : (billingCycle === 'trial_7d' ? 7 : 365);
   const doc = {
     id: reqId,
     userId: user.id,
@@ -522,6 +527,8 @@ async function createPaymentRequest(input = {}, opts = {}) {
     userPhone: user.phone || '',
     userEmail: user.email || '',
     requestedTier: normalizeTier(input.requestedTier || 'basic'),
+    billingCycle,
+    requestedDays: Number(input.requestedDays) || defaultDays,
     amountUsd: Number(input.amountUsd) || 7,
     amountBs: Number(input.amountBs) || 0,
     bcvRate: Number(input.bcvRate) || 0,
@@ -535,6 +542,144 @@ async function createPaymentRequest(input = {}, opts = {}) {
   };
   await store.setDoc(COLLECTIONS.payments, reqId, doc);
   return doc;
+}
+
+function sanitizeAccessRequest(reqDoc) {
+  if (!reqDoc) return null;
+  const { pinHash, ...rest } = reqDoc;
+  return { ...rest, hasChosenPin: Boolean(pinHash) };
+}
+
+async function createAccessRequest(input = {}, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const name = String(input.name || '').trim();
+  if (!name) {
+    const err = new Error('Debes indicar tu nombre o negocio.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const email = input.email ? normalizeEmail(input.email) : '';
+  const phone = input.phone ? normalizePhone(input.phone) : '';
+  if (!email && !phone) {
+    const err = new Error('Debes indicar un teléfono o correo electrónico.');
+    err.code = 'MISSING_IDENTIFIER';
+    throw err;
+  }
+
+  if (email) {
+    const exEmail = await store.getDoc(COLLECTIONS.loginLookup, lookupDocId('email', email));
+    if (exEmail) {
+      const err = new Error('Ya existe una cuenta registrada con ese correo. Usa Ingresar.');
+      err.code = 'DUPLICATE_USER';
+      throw err;
+    }
+  }
+  if (phone) {
+    const exPhone = await store.getDoc(COLLECTIONS.loginLookup, lookupDocId('phone', phone));
+    if (exPhone) {
+      const err = new Error('Ya existe una cuenta registrada con ese teléfono. Usa Ingresar.');
+      err.code = 'DUPLICATE_USER';
+      throw err;
+    }
+  }
+
+  const existingReqs = await store.listDocs(COLLECTIONS.accessRequests);
+  const dupPending = existingReqs.find(r => r.status === 'pending' && (
+    (phone && r.phone && r.phone === phone) ||
+    (email && r.email && r.email === email)
+  ));
+  if (dupPending) {
+    const err = new Error('Ya tienes una solicitud pendiente por aprobación con ese teléfono o correo.');
+    err.code = 'PENDING_EXISTS';
+    throw err;
+  }
+
+  const pinHash = hashPassword(input.pin);
+  const requestedCycle = ['trial_7d', 'monthly', 'annual'].includes(String(input.requestedCycle || '').toLowerCase())
+    ? String(input.requestedCycle).toLowerCase()
+    : 'trial_7d';
+  const reqId = `req_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const doc = {
+    id: reqId,
+    name: name.slice(0, 50),
+    phone,
+    email,
+    pinHash,
+    requestedTier: normalizeTier(input.requestedTier || 'basic'),
+    requestedCycle,
+    paymentMethod: String(input.paymentMethod || '').trim().slice(0, 40),
+    reference: String(input.reference || '').trim().slice(0, 60),
+    note: String(input.note || '').trim().slice(0, 200),
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    resolvedAt: null,
+    approvedDays: 0,
+    createdUserId: null,
+    adminNote: ''
+  };
+  await store.setDoc(COLLECTIONS.accessRequests, reqId, doc);
+  return sanitizeAccessRequest(doc);
+}
+
+async function listAccessRequests(opts = {}) {
+  const store = createStoreAdapter(opts);
+  const docs = await store.listDocs(COLLECTIONS.accessRequests);
+  return docs
+    .map(sanitizeAccessRequest)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}
+
+async function approveAccessRequest(requestId, { days, planTier, adminNote = '' } = {}, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const reqDoc = await store.getDoc(COLLECTIONS.accessRequests, requestId);
+  if (!reqDoc) {
+    const err = new Error('Solicitud de acceso no encontrada.');
+    err.code = 'REQUEST_NOT_FOUND';
+    throw err;
+  }
+  if (reqDoc.status === 'approved') {
+    const err = new Error('Esta solicitud ya fue aprobada anteriormente.');
+    err.code = 'ALREADY_APPROVED';
+    throw err;
+  }
+  const resolvedDays = Math.max(1, Math.round(Number(days) || (reqDoc.requestedCycle === 'annual' ? 365 : (reqDoc.requestedCycle === 'monthly' ? 30 : 7))));
+  const tier = normalizeTier(planTier || reqDoc.requestedTier || 'basic');
+  const isTrial = resolvedDays <= 7 && reqDoc.requestedCycle === 'trial_7d';
+
+  const user = await createUser({
+    name: reqDoc.name,
+    email: reqDoc.email,
+    phone: reqDoc.phone,
+    pinHash: reqDoc.pinHash,
+    planTier: tier,
+    planStatus: isTrial ? 'trial' : 'active',
+    activeDays: isTrial ? 0 : resolvedDays,
+    trialDays: isTrial ? resolvedDays : 7,
+    starterMode: true
+  }, opts);
+
+  reqDoc.status = 'approved';
+  reqDoc.resolvedAt = new Date().toISOString();
+  reqDoc.approvedDays = resolvedDays;
+  reqDoc.createdUserId = user.id;
+  reqDoc.adminNote = String(adminNote || '').trim().slice(0, 160);
+  await store.setDoc(COLLECTIONS.accessRequests, reqDoc.id, reqDoc);
+  return { request: sanitizeAccessRequest(reqDoc), user };
+}
+
+async function rejectAccessRequest(requestId, { adminNote = '' } = {}, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const reqDoc = await store.getDoc(COLLECTIONS.accessRequests, requestId);
+  if (!reqDoc) {
+    const err = new Error('Solicitud de acceso no encontrada.');
+    err.code = 'REQUEST_NOT_FOUND';
+    throw err;
+  }
+  reqDoc.status = 'rejected';
+  reqDoc.resolvedAt = new Date().toISOString();
+  reqDoc.adminNote = String(adminNote || '').trim().slice(0, 160);
+  await store.setDoc(COLLECTIONS.accessRequests, reqDoc.id, reqDoc);
+  return sanitizeAccessRequest(reqDoc);
 }
 
 async function listPaymentRequests(opts = {}) {
@@ -564,12 +709,21 @@ async function adminUpdateUser(userId, patch = {}, opts = {}) {
     }
     user.planStatus = st;
   }
-  if (patch.addDays !== undefined && Number(patch.addDays) > 0) {
+  const rawAddDays = patch.addDays !== undefined ? Math.round(Number(patch.addDays)) : 0;
+  if (rawAddDays > 0) {
     const curMs = user.expiresAt ? new Date(user.expiresAt).getTime() : 0;
     const baseMs = Math.max(Date.now(), Number.isNaN(curMs) ? 0 : curMs);
-    user.expiresAt = new Date(baseMs + Number(patch.addDays) * 86400000).toISOString();
+    user.expiresAt = new Date(baseMs + rawAddDays * 86400000).toISOString();
     if (user.planStatus === 'trial' || user.planStatus === 'expired' || user.planStatus === 'pending_payment') {
       user.planStatus = 'active';
+    }
+  } else if (rawAddDays < 0) {
+    const curMs = user.expiresAt ? new Date(user.expiresAt).getTime() : Date.now();
+    const baseMs = Number.isNaN(curMs) ? Date.now() : curMs;
+    const nextMs = baseMs + rawAddDays * 86400000;
+    user.expiresAt = new Date(nextMs).toISOString();
+    if (nextMs <= Date.now() && user.planStatus !== 'suspended') {
+      user.planStatus = 'expired';
     }
   }
   if (patch.expiresAt !== undefined && patch.expiresAt) {
@@ -760,6 +914,10 @@ module.exports = {
   incrementUserAiUsage,
   createPaymentRequest,
   listPaymentRequests,
+  createAccessRequest,
+  listAccessRequests,
+  approveAccessRequest,
+  rejectAccessRequest,
   adminUpdateUser,
   approvePaymentRequest,
   rejectPaymentRequest,

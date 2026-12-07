@@ -85,6 +85,7 @@ async function run() {
     console.log('✅ Criptografía (scrypt, AES-256-GCM y sesiones HMAC) pasó');
 
     const ownerNotifs = [];
+    const userNotifs = [];
     const handler = createRequestHandler(null, {
       saasMode: true,
       forceLocalTenants: true,
@@ -93,7 +94,9 @@ async function run() {
       authSecret,
       encryptionSecret: encSecret,
       adminPin,
+      adminPhone: '04147778899',
       notifyOwnerFn: async (text, payment) => { ownerNotifs.push({ text, payment }); },
+      notifyUserFn: async (chatId, text) => { userNotifs.push({ chatId, text }); },
       testGeminiKeyFn: async (k) => (k.startsWith('AIzaSyValid') ? { ok: true } : { ok: false, error: 'Invalid' })
     });
 
@@ -435,7 +438,82 @@ async function run() {
     assert.strictEqual(JSON.parse(loginBio.raw).user.id, dataA.user.id);
     console.log('✅ Datos de cobro/WhatsApp y autenticación biométrica WebAuthn pasaron');
 
-    // 8. Rate limiting en login protege contra fuerza bruta
+    // 8. Solicitud de acceso propia, aprobación admin (7d / 1 mes), restar tiempo (-1 mes / -1 año) y Modo Admin por teléfono
+    const reqRes = await invoke(handler, 'POST', '/api/auth/request-access', {
+      name: 'Nuevo Pilot',
+      phone: '04147778899',
+      pin: 'Pilot*2026',
+      requestedTier: 'basic',
+      requestedCycle: 'monthly',
+      paymentMethod: 'Pago Móvil',
+      reference: '551122'
+    });
+    assert.strictEqual(reqRes.status, 200);
+    const reqCreated = JSON.parse(reqRes.raw).request;
+    assert.strictEqual(reqCreated.status, 'pending');
+    assert.strictEqual(reqCreated.hasChosenPin, true);
+    assert.strictEqual(reqCreated.pinHash, undefined);
+
+    const dupReq = await invoke(handler, 'POST', '/api/auth/request-access', {
+      name: 'Nuevo Pilot',
+      phone: '04147778899',
+      pin: 'Pilot*2026'
+    });
+    assert.strictEqual(dupReq.status, 400);
+    assert.strictEqual(JSON.parse(dupReq.raw).code, 'PENDING_EXISTS');
+
+    const admApproveReq = await invoke(handler, 'POST', '/api/admin/requests/approve', {
+      requestId: reqCreated.id,
+      days: 30
+    }, admHeaders);
+    assert.strictEqual(admApproveReq.status, 200);
+    const createdPilot = JSON.parse(admApproveReq.raw).user;
+    assert.strictEqual(createdPilot.planStatus, 'active');
+
+    // Pilot tiene el teléfono configurado en adminPhone -> entra por login normal y ya tiene acceso a Modo Admin
+    const pilotLogin = await invoke(handler, 'POST', '/api/auth/login', {
+      identifier: '04147778899',
+      pin: 'Pilot*2026'
+    });
+    assert.strictEqual(pilotLogin.status, 200);
+    const pilotData = JSON.parse(pilotLogin.raw);
+    assert.strictEqual(pilotData.isAdmin, true);
+    const pilotHeaders = { Authorization: `Bearer ${pilotData.token}` };
+    const pilotAdmOverview = await invoke(handler, 'GET', '/api/admin/overview', null, pilotHeaders);
+    assert.strictEqual(pilotAdmOverview.status, 200);
+    const pilotPersonalState = await invoke(handler, 'GET', '/api/state', null, pilotHeaders);
+    assert.strictEqual(pilotPersonalState.status, 200);
+
+    // Sumar y restar días/meses funciona correctamente
+    const subDaysRes = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: createdPilot.id,
+      addDays: -40
+    }, admHeaders);
+    assert.strictEqual(subDaysRes.status, 200);
+    const subtractedUser = JSON.parse(subDaysRes.raw).user;
+    assert.strictEqual(subtractedUser.planStatus, 'expired');
+
+    // Pago mensual usa monthlyUsd y notifica al cliente por Telegram si está vinculado
+    const payMonthlyRes = await invoke(handler, 'POST', '/api/billing/report', {
+      requestedTier: 'pro_byok',
+      billingCycle: 'monthly',
+      paymentMethod: 'Binance USDT',
+      reference: 'BIN-9900'
+    }, authHeadersA);
+    assert.strictEqual(payMonthlyRes.status, 200);
+    const monthlyPay = JSON.parse(payMonthlyRes.raw).payment;
+    assert.strictEqual(monthlyPay.billingCycle, 'monthly');
+    assert.strictEqual(monthlyPay.amountUsd, 2);
+
+    const approveMonthlyRes = await invoke(handler, 'POST', '/api/admin/payments/approve', {
+      requestId: monthlyPay.id,
+      days: 30
+    }, admHeaders);
+    assert.strictEqual(approveMonthlyRes.status, 200);
+    assert.ok(userNotifs.some(n => String(n.chatId) === '5001' && n.text.includes('1 mes')));
+    console.log('✅ Solicitudes de acceso, resta de días, planes mensuales y Modo Admin por teléfono pasaron');
+
+    // 9. Rate limiting en login protege contra fuerza bruta
     for (let i = 0; i < 5; i += 1) {
       await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Mala*0000' });
     }
