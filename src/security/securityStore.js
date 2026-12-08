@@ -157,6 +157,43 @@ async function resetPinFailures(clientKey, options = {}) {
   }
 }
 
+async function checkAndRecordRequestRate(clientKey, options = {}) {
+  const ctx = getStoreContext(options);
+  const now = options.nowMs || Date.now();
+  const maxAttempts = Number(options.maxAttempts) > 0 ? Number(options.maxAttempts) : MAX_PIN_ATTEMPTS;
+  const windowMs = Number(options.windowMs) > 0 ? Number(options.windowMs) : WINDOW_MS;
+  const key = hashClientKey(clientKey);
+  const doc = await loadSecurityDoc(ctx, RATE_LIMIT_DOC_ID, ctx.ratePath, { buckets: {} });
+  const buckets = doc.buckets && typeof doc.buckets === 'object' ? doc.buckets : {};
+  const prev = buckets[key];
+
+  if (prev && prev.lockedUntil && prev.lockedUntil > now) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.ceil((prev.lockedUntil - now) / 1000)
+    };
+  }
+
+  const inWindow = prev && prev.firstAttemptAt && (now - prev.firstAttemptAt) < windowMs;
+  const count = inWindow ? (Number(prev.count) || 0) + 1 : 1;
+  const firstAttemptAt = inWindow ? prev.firstAttemptAt : now;
+
+  if (count > maxAttempts) {
+    const lockedUntil = now + LOCK_DURATION_MS;
+    buckets[key] = { count, firstAttemptAt, lockedUntil };
+    await saveSecurityDoc(ctx, RATE_LIMIT_DOC_ID, ctx.ratePath, { buckets, updatedAt: new Date().toISOString() });
+    await appendSecurityLog('REQUEST_RATE_LIMITED', `Límite de solicitudes alcanzado (${count}).`, options);
+    return {
+      allowed: false,
+      retryAfterSec: Math.ceil(LOCK_DURATION_MS / 1000)
+    };
+  }
+
+  buckets[key] = { count, firstAttemptAt, lockedUntil: 0 };
+  await saveSecurityDoc(ctx, RATE_LIMIT_DOC_ID, ctx.ratePath, { buckets, updatedAt: new Date().toISOString() });
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 module.exports = {
   MAX_PIN_ATTEMPTS,
   LOCK_DURATION_MS,
@@ -164,5 +201,6 @@ module.exports = {
   getSecurityLogs,
   checkPinRateLimit,
   recordPinFailure,
-  resetPinFailures
+  resetPinFailures,
+  checkAndRecordRequestRate
 };

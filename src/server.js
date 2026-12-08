@@ -12,6 +12,7 @@ const { getPlanCatalog, isLicenseActive, normalizeTier } = require('./core/saasR
 const {
   signSessionToken,
   verifySessionToken,
+  hashPassword,
   generateChallenge,
   verifyWebAuthnRegistration,
   verifyWebAuthnAssertion
@@ -234,6 +235,24 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     return false;
   };
 
+  const isAdminIdentifierMatch = (rawIdentifier) => {
+    const raw = String(rawIdentifier || '').trim();
+    if (!raw) return false;
+    const { adminPhone, adminEmail } = resolveAdminContact();
+    if (raw.includes('@')) {
+      try {
+        return Boolean(adminEmail && tenantStore.normalizeEmail(raw) === adminEmail);
+      } catch (_) {
+        return false;
+      }
+    }
+    try {
+      return Boolean(adminPhone && tenantStore.normalizePhone(raw) === adminPhone);
+    } catch (_) {
+      return false;
+    }
+  };
+
   const withUserAdminFlag = (safeUser) => {
     if (!safeUser) return null;
     const adminFlag = isUserAdminAccount(safeUser);
@@ -384,7 +403,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
 
         if (req.method === 'POST' && pathname === '/api/auth/request-access') {
           const clientIp = getClientIp(req);
-          const rate = await security.checkPinRateLimit(`reg_${clientIp}`, securityOpts);
+          const rate = await security.checkAndRecordRequestRate(`req_${clientIp}`, { maxAttempts: 5, ...securityOpts });
           if (!rate.allowed) {
             return sendJson(res, 429, { error: 'Demasiadas solicitudes seguidas. Intenta en unos minutos.', code: 'RATE_LIMITED' });
           }
@@ -461,10 +480,30 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             });
           }
           const body = await readJsonBody(req);
-          const user = await tenantStore.authenticateUser({
+          let user = await tenantStore.authenticateUser({
             identifier: body.identifier,
             pin: body.pin
           }, tenantOpts);
+          if (!user && adminPin && isAdminIdentifierMatch(body.identifier) && isValidPin(adminPin, String(body.pin || ''))) {
+            const existingAdminUser = await tenantStore.getRawUserByIdentifier(body.identifier, tenantOpts);
+            if (existingAdminUser) {
+              user = tenantStore.sanitizeUser(existingAdminUser);
+            } else {
+              const { adminPhone, adminEmail } = resolveAdminContact();
+              user = await tenantStore.createUser({
+                name: 'Administrador',
+                phone: adminPhone,
+                email: adminEmail,
+                pinHash: hashPassword(adminPin, { skipStrengthCheck: true }),
+                role: 'admin',
+                planTier: 'pro_byok',
+                planStatus: 'active',
+                activeDays: 3650,
+                starterMode: true
+              }, tenantOpts);
+              await security.appendSecurityLog('ADMIN_AUTO_PROVISIONED', `Cuenta Admin auto-creada para ${adminPhone || adminEmail}`, securityOpts);
+            }
+          }
           if (!user) {
             const failInfo = await security.recordPinFailure(`login_${clientIp}`, securityOpts);
             if (failInfo.locked) {

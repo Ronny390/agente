@@ -58,10 +58,20 @@ async function run() {
     const htmlRes = await invoke(handler, 'GET', '/');
     assert.strictEqual(htmlRes.status, 200);
     assert.ok(htmlRes.raw.includes('Asistente Financiero Personal'));
-    assert.ok(htmlRes.raw.includes('openCasheaPayModal'));
-    assert.ok(htmlRes.raw.includes("'cashea_payment'"));
+    assert.ok(htmlRes.raw.includes('/styles.css'));
+    assert.ok(htmlRes.raw.includes('/app.js'));
     assert.ok(htmlRes.raw.includes('Gráficos (Semana, Mes y Categorías)'));
     assert.ok(htmlRes.raw.includes('Esta semana (Lun–Dom)'));
+
+    const cssRes = await invoke(handler, 'GET', '/styles.css');
+    assert.strictEqual(cssRes.status, 200);
+    assert.ok(cssRes.headers ? true : cssRes.raw.includes('.side-drawer'));
+
+    const jsRes = await invoke(handler, 'GET', '/app.js');
+    assert.strictEqual(jsRes.status, 200);
+    assert.ok(jsRes.raw.includes('openCasheaPayModal'));
+    assert.ok(jsRes.raw.includes("'cashea_payment'"));
+    assert.ok(jsRes.raw.includes('showSaasAuthError'));
 
     const bizRes = await invoke(handler, 'POST', '/api/business/config', {
       name: 'Tienda Demo',

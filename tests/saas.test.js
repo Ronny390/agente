@@ -520,6 +520,47 @@ async function run() {
     const lockedRes = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Alex*1122' });
     assert.strictEqual(lockedRes.status, 429);
     console.log('✅ Rate limit anti-fuerza bruta en login multiusuario pasó');
+
+    // 10. Auto-provisión invisible de Admin desde login normal (ADMIN_PHONE + ADMIN_PIN) y rate limit en request-access
+    const autoHandler = createRequestHandler(null, {
+      saasMode: true,
+      forceLocalTenants: true,
+      saasDir: path.join(tmpDir, 'saas_auto'),
+      securityDir: path.join(tmpDir, 'sec_auto'),
+      authSecret,
+      encryptionSecret: encSecret,
+      adminPin: 'AdminAuto*99',
+      adminPhone: '04125892149'
+    });
+    const autoAdmLogin = await invoke(autoHandler, 'POST', '/api/auth/login', {
+      identifier: '+584125892149',
+      pin: 'AdminAuto*99'
+    });
+    assert.strictEqual(autoAdmLogin.status, 200);
+    const autoAdmData = JSON.parse(autoAdmLogin.raw);
+    assert.strictEqual(autoAdmData.isAdmin, true);
+    assert.strictEqual(autoAdmData.user.phone, '584125892149');
+    const autoAdmHeaders = { Authorization: `Bearer ${autoAdmData.token}` };
+    assert.strictEqual((await invoke(autoHandler, 'GET', '/api/admin/overview', null, autoAdmHeaders)).status, 200);
+    assert.strictEqual((await invoke(autoHandler, 'GET', '/api/state', null, autoAdmHeaders)).status, 200);
+
+    // Rate limit real en /api/auth/request-access bloquea al 6to intento desde misma IP
+    for (let i = 0; i < 5; i += 1) {
+      const r = await invoke(autoHandler, 'POST', '/api/auth/request-access', {
+        name: `Spam ${i}`,
+        phone: `0414000100${i}`,
+        pin: 'Spam*2026'
+      }, { 'x-forwarded-for': '203.0.113.9' });
+      assert.strictEqual(r.status, 200);
+    }
+    const sixthReq = await invoke(autoHandler, 'POST', '/api/auth/request-access', {
+      name: 'Spam 6',
+      phone: '04140001009',
+      pin: 'Spam*2026'
+    }, { 'x-forwarded-for': '203.0.113.9' });
+    assert.strictEqual(sixthReq.status, 429);
+    assert.strictEqual(JSON.parse(sixthReq.raw).code, 'RATE_LIMITED');
+    console.log('✅ Auto-provisión Admin invisible y rate limit de solicitudes pasaron');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -305,6 +305,13 @@ async function authenticateUser({ identifier, pin } = {}, opts = {}) {
   return sanitizeUser(user);
 }
 
+async function getRawUserByIdentifier(identifier, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const lookup = await resolveIdentifierLookup(store, identifier);
+  if (!lookup || !lookup.userId) return null;
+  return store.getDoc(COLLECTIONS.users, lookup.userId);
+}
+
 async function getRawUserById(userId, opts = {}) {
   if (!userId) return null;
   const store = createStoreAdapter(opts);
@@ -900,6 +907,7 @@ module.exports = {
   sanitizeUser,
   createUser,
   authenticateUser,
+  getRawUserByIdentifier,
   getRawUserById,
   getUserById,
   listUsers,

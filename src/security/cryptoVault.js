@@ -2,10 +2,15 @@ const crypto = require('crypto');
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-function hashPassword(secret) {
+function hashPassword(secret, { skipStrengthCheck = false } = {}) {
   const raw = String(secret || '');
-  if (raw.length < 6 || !/[^a-zA-Z0-9\s]/.test(raw)) {
+  if (!skipStrengthCheck && (raw.length < 6 || !/[^a-zA-Z0-9\s]/.test(raw))) {
     const err = new Error('La clave debe tener al menos 6 caracteres e incluir un carácter especial (ej. / * - + @ # !).');
+    err.code = 'WEAK_PIN';
+    throw err;
+  }
+  if (!raw) {
+    const err = new Error('La clave no puede estar vacía.');
     err.code = 'WEAK_PIN';
     throw err;
   }
