@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanzas-shell-v13';
+const CACHE_NAME = 'finanzas-shell-v15';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',

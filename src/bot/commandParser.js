@@ -13,6 +13,11 @@ const ACCOUNT_ALIASES = {
   usdt: 'binance_usd'
 };
 
+const STOPWORDS = new Set([
+  'a', 'al', 'con', 'de', 'del', 'el', 'en', 'hacia', 'la', 'las', 'lo', 'los',
+  'me', 'mi', 'para', 'por', 'se', 'su', 'te', 'tu', 'un', 'una', 'y'
+]);
+
 function normalizeToken(raw) {
   return String(raw || '')
     .toLowerCase()
@@ -26,6 +31,7 @@ function resolveAccountAlias(token, accounts = null) {
   if (!token) return null;
   const raw = String(token).toLowerCase().trim();
   const norm = normalizeToken(raw);
+  if (!norm || STOPWORDS.has(norm)) return null;
 
   if (Array.isArray(accounts) && accounts.length > 0) {
     const exactId = accounts.find(a => String(a.id || '').toLowerCase() === raw);
@@ -59,11 +65,11 @@ function formatAccountsHint(accounts) {
   return accounts.map(a => a.name).join(', ');
 }
 
-function formatSummaryText(summary) {
+function formatSummaryText(summary, projection = null) {
   const f = engine.formatMoneyVE;
   const parTxt = summary.parallelRate > 0 ? ` | Paralelo: ${f(summary.parallelRate)} Bs/$` : '';
   const lines = [
-    `📊 *Resumen Financiero* (BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}${parTxt})`,
+    `📊 *Resumen Financiero — Billetera $ / Bs* (BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}${parTxt})`,
     '',
     '*Cuentas:*'
   ];
@@ -83,17 +89,25 @@ function formatSummaryText(summary) {
   const totalPar = summary.parallelRate > 0 && summary.totalLiquidUsdParallelEquivalent > 0
     ? ` (Paralelo: ~$${f(summary.totalLiquidUsdParallelEquivalent)})`
     : '';
-  lines.push(`💵 Total líquido equivalente: $${f(summary.totalLiquidUsdEquivalent)}${totalPar}`);
-  lines.push(`🧾 Deuda Cashea pendiente: $${f(summary.casheaPendingUsd)}`);
-  lines.push(`🛠️ Gastos planificados pendientes: $${f(summary.plannedPendingUsd)}`);
-  lines.push(`🏠 Reservado Casa: $${f(summary.houseReservedUsd)}`);
-  lines.push(`✅ *Disponible libre real:* $${f(summary.realAvailableUsd)}`);
+  lines.push(`💵 Liquidez total equivalente: $${f(summary.totalLiquidUsdEquivalent)}${totalPar}`);
+  if (projection) {
+    const netPeriod = engine.round2(projection.incomeThisMonthUsd - projection.expensesThisMonthUsd);
+    const periodLabel = netPeriod >= 0 ? 'Excedente del período' : 'Déficit del período';
+    lines.push(`📥 Ingresos totales (${projection.currentMonth}): $${f(projection.incomeThisMonthUsd)}`);
+    lines.push(`📤 Egresos totales (${projection.currentMonth}): $${f(projection.expensesThisMonthUsd)} (${periodLabel}: $${f(Math.abs(netPeriod))})`);
+  }
+  const commitmentsTotal = engine.round2(
+    summary.casheaPendingUsd + summary.plannedPendingUsd + summary.houseReservedUsd + (summary.fixedPendingThisMonthUsd || 0)
+  );
+  lines.push(`🧾 Obligaciones por pagar (Cashea): $${f(summary.casheaPendingUsd)}`);
+  lines.push(`📌 Compromisos pendientes: $${f(commitmentsTotal)} (Plan: $${f(summary.plannedPendingUsd)} | Reserva: $${f(summary.houseReservedUsd)}${summary.fixedPendingThisMonthUsd > 0 ? ` | Fijos: $${f(summary.fixedPendingThisMonthUsd)}` : ''})`);
+  lines.push(`🎯 Fondo de reserva / Metas: $${f(summary.goalsSavedUsd)}`);
+  lines.push(`✅ *Saldo disponible:* $${f(summary.realAvailableUsd)}`);
   if (summary.fixedMonthlyTotalUsd > 0) {
-    lines.push(`📅 Gastos fijos pendientes este mes: $${f(summary.fixedPendingThisMonthUsd)} (de $${f(summary.fixedMonthlyTotalUsd)}/mes)`);
-    lines.push(`🧮 Libre tras fijos del mes: $${f(summary.afterFixedThisMonthUsd)}`);
+    lines.push(`📅 Compromisos fijos mensuales: $${f(summary.fixedPendingThisMonthUsd)} pend. (de $${f(summary.fixedMonthlyTotalUsd)}/mes)`);
   }
   lines.push('');
-  lines.push(`🤝 Te deben (préstamos): ~$${f(summary.receivablesUsd)}`);
+  lines.push(`🤝 Cuentas por cobrar: ~$${f(summary.receivablesUsd)}`);
   const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
   lines.push(`💼 Capital en ${bizName} por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
 
@@ -114,57 +128,145 @@ function parseAmountToken(raw) {
 
 function guessCategory(text) {
   const t = String(text || '').toLowerCase();
-  if (/(gasolina|caucho|moto|aceite|balanceo|taller)/.test(t)) return 'Moto / Gasolina';
-  if (/(casa|mercado|luz|agua|internet|alquiler)/.test(t)) return 'Casa';
-  if (/(jugo|caramelo|chucheria|chucher[ií]a|refresco|helado|dulce)/.test(t)) return 'Otros / Antojos';
-  if (/(comida|almuerzo|cena|desayuno|pan|cafe|café)/.test(t)) return 'Comida';
-  if (/(farmacia|medico|médico|medicina|salud)/.test(t)) return 'Salud / Imprevistos';
-  if (/(nube|servidor|claude|gemini|hosting|suscripci)/.test(t)) return 'Suscripciones / Cloud';
+  if (/(gasolina|caucho|moto|aceite|balanceo|taller|repuesto|uber|pasaje)/.test(t)) return 'Moto / Gasolina';
+  if (/(casa|mercado|luz|agua|internet|alquiler|condominio|gas)/.test(t)) return 'Casa';
+  if (/(jugo|caramelo|chucheria|chucher[ií]a|refresco|helado|dulce|cafe|caf[eé]|snack|delivery|antojo)/.test(t)) return 'Gastos discrecionales';
+  if (/(comida|almuerzo|cena|desayuno|pan|harina|pollo|carne|arepa)/.test(t)) return 'Comida';
+  if (/(farmacia|medico|médico|medicina|salud|consulta|examen)/.test(t)) return 'Salud / Imprevistos';
+  if (/(nube|servidor|claude|gemini|hosting|suscripci|netflix|spotify)/.test(t)) return 'Suscripciones / Cloud';
   return 'Personal / Salidas';
+}
+
+function extractAmountAndAccount(tokens, accounts) {
+  if (!Array.isArray(tokens) || tokens.length < 2) return null;
+  let tok0 = tokens[0];
+  let idxAfterAmt = 1;
+  let parsed = parseAmountToken(tok0);
+  if (!parsed.inputCurrency && tokens[1]) {
+    const unit = String(tokens[1]).toLowerCase();
+    if (unit === 'bs' || unit === 'bolivares' || unit === 'bolívar' || unit === 'bolivar') {
+      parsed = { amount: engine.parseMoney(tok0), inputCurrency: 'Bs' };
+      idxAfterAmt = 2;
+    } else if (unit === '$' || unit === 'usd' || unit === 'dolar' || unit === 'dolares' || unit === 'dólar' || unit === 'dólares') {
+      parsed = { amount: engine.parseMoney(tok0), inputCurrency: 'USD' };
+      idxAfterAmt = 2;
+    }
+  }
+  if (!(parsed.amount > 0)) return null;
+
+  let accIdx = idxAfterAmt;
+  while (accIdx < tokens.length && STOPWORDS.has(normalizeToken(tokens[accIdx]))) {
+    accIdx += 1;
+  }
+  if (accIdx >= tokens.length) return null;
+
+  let accountId = resolveAccountAlias(tokens[accIdx], accounts);
+  let nextIdx = accIdx + 1;
+  if (!accountId && accIdx + 1 < tokens.length) {
+    accountId = resolveAccountAlias(`${tokens[accIdx]} ${tokens[accIdx + 1]}`, accounts);
+    if (accountId) nextIdx = accIdx + 2;
+  }
+  if (!accountId) return null;
+
+  return {
+    amount: parsed.amount,
+    inputCurrency: parsed.inputCurrency,
+    accountId,
+    restTokens: tokens.slice(nextIdx)
+  };
 }
 
 function handleNaturalQuery(state, text) {
   const lower = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const summary = engine.getFinancialSummary(state);
+  const projection = engine.getFinancialProjection(state);
+  const f = engine.formatMoneyVE;
 
-  if (/(ayuda|comandos|que puedes hacer)/.test(lower)) {
+  if (/(ayuda|comandos|que puedes hacer|menu)/.test(lower)) {
     return {
       state,
       reply: [
-        '📌 *Comandos rápidos*',
+        '📌 *Comandos rápidos (sin necesidad de IA)*',
         '',
-        '• `/saldo` — Ver cuentas y disponible real',
-        '• `/dashboard` — Abrir el panel web',
-        '• `/proyeccion` — Ver meta mensual y gastos fijos',
-        '• `/bcv` — Actualizar tasa BCV en vivo',
-        '• `/tasa monto` — Actualizar tasa BCV',
-        '• `/paralelo [monto|0]` — Fijar o quitar tasa paralela',
-        '• `/gasto monto cuenta motivo` — Registrar gasto',
-        '• `/ingreso monto cuenta motivo` — Registrar ingreso',
-        '• `/negocio monto cuenta motivo` — Invertir en tu emprendimiento',
-        '• `/preste monto cuenta persona` — Registrar préstamo',
+        'Puedes escribir directo sin `/` indicando cuenta:',
+        '• `gaste 500bs bdv almuerzo` o `/gasto 500bs bdv almuerzo`',
+        '• `ingreso 20$ binance venta` o `/ingreso 20$ binance venta`',
+        '• `cambiar 20$ binance a bdv` o `/transferir 20$ binance bdv`',
+        '• `preste 10$ efectivo Carlos` o `/preste 10$ efectivo Carlos`',
         '',
-        `Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`,
-        `Consultas: "cuanto tengo", "cashea", "${(summary.businessConfig && summary.businessConfig.name) || 'emprendimiento'}", "quien me debe"`
+        'Consultas rápidas:',
+        '• `saldo`, `egresos del mes`, `compromisos`, `tasa bcv`, `cuentas`, `cashea`, `cuentas por cobrar`',
+        '• `/proyeccion` · `/bcv` · `/tasa monto` · `/paralelo monto` · `/dashboard`',
+        '',
+        `Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`
       ].join('\n')
     };
   }
 
-  if (/\d/.test(lower) || /(agregar|registrar|nueva compra|pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|meta|financiamiento|proyeccion|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|gasto fijo|fijos)/.test(lower)) {
+  if (/(cuanto gaste|que gaste|mis egresos|egresos del mes|mis ingresos|ingresos del mes|excedente|deficit|compromisos fijos|proyeccion|fondo de reserva)/.test(lower) && !/\d/.test(lower)) {
+    const netPeriod = engine.round2(projection.incomeThisMonthUsd - projection.expensesThisMonthUsd);
+    const netLabel = netPeriod >= 0 ? 'Excedente del período' : 'Déficit del período';
+    const lines = [
+      `📈 *Resumen del período (${projection.currentMonth})*`,
+      `• Ingresos totales: *$${f(projection.incomeThisMonthUsd)}*`,
+      `• Egresos totales: *$${f(projection.expensesThisMonthUsd)}*`,
+      `• ${netLabel}: *$${f(Math.abs(netPeriod))}*`,
+      `• Compromisos fijos pendientes: *$${f(projection.fixedPendingThisMonthUsd)}* (de $${f(projection.fixedMonthlyTotalUsd)}/mes)`,
+      `• Fondo de reserva / Metas: *$${f(summary.goalsSavedUsd)}*`,
+      `• Saldo disponible: *$${f(summary.realAvailableUsd)}*`
+    ];
+    return { state, reply: lines.join('\n') };
+  }
+
+  if (/\d/.test(lower) || /(agregar|registrar|nueva compra|pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|financiamiento|consejo|recomiendas|me alcanza|apartar|cuanto tengo que)/.test(lower)) {
     return null;
   }
 
-  if (/(cashea|cuota|debo|deuda)/.test(lower)) {
+  if (/(tasa|bcv|paralelo|a como esta|dolar)/.test(lower)) {
+    const parTxt = summary.parallelRate > 0 ? `\n• Paralelo: *${f(summary.parallelRate)} Bs/$*` : '';
+    return {
+      state,
+      reply: `💱 *Tasas registradas*\n• BCV Oficial: *${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}*${parTxt}\n\nPara actualizar en vivo escribe \`/bcv\`.`
+    };
+  }
+
+  if (/(mis cuentas|cuentas reales|bancos|saldos por cuenta|cuanto hay en)/.test(lower)) {
+    const accLines = summary.accounts.map(a => {
+      const eq = a.currency === 'Bs' && summary.bcvRate > 0 ? ` (~$${f(a.equivalentUsd)})` : '';
+      return `• *${a.name}*: ${f(a.balance)} ${a.currency}${eq}`;
+    });
+    return {
+      state,
+      reply: `🏦 *Saldos por cuenta*\n${accLines.join('\n')}\n\n✅ *Saldo disponible:* $${f(summary.realAvailableUsd)}`
+    };
+  }
+
+  if (/(cuanto gaste|egresos|ingresos|excedente|deficit|compromisos|fijos|proyeccion|metas|fondo de reserva)/.test(lower)) {
+    const netPeriod = engine.round2(projection.incomeThisMonthUsd - projection.expensesThisMonthUsd);
+    const netLabel = netPeriod >= 0 ? 'Excedente del período' : 'Déficit del período';
+    const lines = [
+      `📈 *Resumen del período (${projection.currentMonth})*`,
+      `• Ingresos totales: *$${f(projection.incomeThisMonthUsd)}*`,
+      `• Egresos totales: *$${f(projection.expensesThisMonthUsd)}*`,
+      `• ${netLabel}: *$${f(Math.abs(netPeriod))}*`,
+      `• Compromisos fijos pendientes: *$${f(projection.fixedPendingThisMonthUsd)}* (de $${f(projection.fixedMonthlyTotalUsd)}/mes)`,
+      `• Fondo de reserva / Metas: *$${f(summary.goalsSavedUsd)}*`,
+      `• Saldo disponible: *$${f(summary.realAvailableUsd)}*`
+    ];
+    return { state, reply: lines.join('\n') };
+  }
+
+  if (/(cashea|cuota|obligaciones|pasivos|debo|deuda)/.test(lower)) {
     if (summary.pendingInstallments.length === 0) {
-      return { state, reply: '✅ No tienes cuotas de Cashea pendientes.' };
+      return { state, reply: '✅ No tienes obligaciones de Cashea/créditos pendientes.' };
     }
     const list = summary.pendingInstallments
       .slice(0, 6)
-      .map(q => `• ${q.dueDate}: ${q.debtDescription} (#${q.number}) → $${engine.formatMoneyVE(q.amountUsd)}`)
+      .map(q => `• ${q.dueDate}: ${q.debtDescription} (#${q.number}) → $${f(q.amountUsd)}`)
       .join('\n');
     return {
       state,
-      reply: `🧾 Deuda Cashea pendiente: $${engine.formatMoneyVE(summary.casheaPendingUsd)} (${engine.formatMoneyVE(summary.casheaPendingBs)} Bs).\n${list}`
+      reply: `🧾 Obligaciones por pagar (Cashea): $${f(summary.casheaPendingUsd)} (${f(summary.casheaPendingBs)} Bs).\n${list}`
     };
   }
 
@@ -172,47 +274,138 @@ function handleNaturalQuery(state, text) {
     const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
     return {
       state,
-      reply: `💼 ${biz.name} → Capital por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${engine.formatMoneyVE(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`
+      reply: `💼 ${biz.name} → Capital por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${f(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`
     };
   }
 
-  if (/(quien me debe|prestamo|cobrar)/.test(lower)) {
+  if (/(quien me debe|prestamo|cobrar|cuentas por cobrar)/.test(lower)) {
     if (summary.openLoans.length === 0) {
-      return { state, reply: '🤝 Nadie te debe dinero en este momento.' };
+      return { state, reply: '🤝 No tienes cuentas por cobrar abiertas en este momento.' };
     }
     const list = summary.openLoans
-      .map(l => `• ${l.personName}: ${engine.formatMoneyVE(l.remainingAccount)} ${l.currency}`)
+      .map(l => `• ${l.personName}: ${f(l.remainingAccount)} ${l.currency}`)
       .join('\n');
-    return { state, reply: `🤝 Cuentas por cobrar (~$${engine.formatMoneyVE(summary.receivablesUsd)}):\n${list}` };
+    return { state, reply: `🤝 Cuentas por cobrar (~$${f(summary.receivablesUsd)}):\n${list}` };
   }
 
-  if (/(saldo|cuanto tengo|disponible|resumen|libre)/.test(lower)) {
-    return { state, reply: formatSummaryText(summary) };
+  if (/(saldo|cuanto tengo|disponible|resumen|libre|liquidez|balance|flujo|como voy)/.test(lower)) {
+    return { state, reply: formatSummaryText(summary, projection) };
   }
 
   return null;
 }
 
 /**
- * Procesa comandos rápidos estilo Telegram y consultas directas contra el motor determinista.
+ * Procesa comandos rápidos estilo Telegram y frases estructuradas sin API contra el motor determinista.
  */
 function handleBotCommand(state, rawText) {
   const text = String(rawText || '').trim();
   if (!text) {
-    return { state, reply: 'Escribe una pregunta (ej. "cuanto tengo") o un comando (/ayuda).' };
-  }
-
-  if (!text.startsWith('/')) {
-    const natural = handleNaturalQuery(state, text);
-    if (natural) return natural;
-    return {
-      state,
-      matched: false,
-      reply: 'Para registrar movimientos usa / (ej: `/gasto 500bs bdv motivo`). Para consultar escribe "cuanto tengo", "cashea", "cachapa" o /ayuda.'
-    };
+    return { state, reply: 'Escribe una consulta (ej. "saldo", "egresos del mes") o movimiento (ej. `gaste 500bs bdv almuerzo`).' };
   }
 
   const parts = text.split(/\s+/);
+  const firstNorm = normalizeToken(parts[0]);
+  const startsWithSlash = text.startsWith('/');
+
+  if (!startsWithSlash) {
+    const natural = handleNaturalQuery(state, text);
+    if (natural) return natural;
+
+    // Sin barra "/": solo interpretamos directo si empieza por verbo explícito y trae cuenta válida
+    if (/^(gasto|gaste|egreso|pague|compre)$/.test(firstNorm)) {
+      const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+      if (parsed && parsed.inputCurrency) {
+        const desc = parsed.restTokens.join(' ').trim() || 'Egreso rápido';
+        const next = engine.recordExpense(state, {
+          accountId: parsed.accountId,
+          amount: parsed.amount,
+          inputCurrency: parsed.inputCurrency,
+          category: guessCategory(desc),
+          description: desc
+        });
+        const summary = engine.getFinancialSummary(next);
+        return {
+          state: next,
+          reply: `✅ Egreso registrado: ${desc}.\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+        };
+      }
+    }
+
+    if (/^(ingreso|ingrese|cobre|recibi)$/.test(firstNorm)) {
+      const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+      if (parsed && parsed.inputCurrency) {
+        const desc = parsed.restTokens.join(' ').trim() || 'Ingreso registrado';
+        const next = engine.recordIncome(state, {
+          accountId: parsed.accountId,
+          amount: parsed.amount,
+          inputCurrency: parsed.inputCurrency,
+          description: desc
+        });
+        const summary = engine.getFinancialSummary(next);
+        return {
+          state: next,
+          reply: `✅ Ingreso registrado (${desc}).\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+        };
+      }
+    }
+
+    if (/^(transferir|transferi|traspaso|cambiar|cambie|pase)$/.test(firstNorm)) {
+      const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+      if (parsed && parsed.inputCurrency) {
+        const rest = parsed.restTokens.filter(t => !STOPWORDS.has(normalizeToken(t)));
+        const toAccountId = rest[0] ? resolveAccountAlias(rest[0], state.accounts) : null;
+        if (toAccountId && toAccountId !== parsed.accountId) {
+          const desc = rest.slice(1).join(' ').trim() || 'Traspaso entre cuentas';
+          const next = engine.transferBetweenAccounts(state, {
+            fromAccountId: parsed.accountId,
+            toAccountId,
+            amount: parsed.amount,
+            inputCurrency: parsed.inputCurrency,
+            description: desc
+          });
+          const summary = engine.getFinancialSummary(next);
+          return {
+            state: next,
+            reply: `🔄 Traspaso registrado (${desc}).\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+          };
+        }
+      }
+    }
+
+    if (firstNorm === 'preste') {
+      const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+      const personName = parsed ? parsed.restTokens.filter(t => !STOPWORDS.has(normalizeToken(t))).join(' ').trim() : '';
+      if (parsed && parsed.inputCurrency && personName) {
+        const next = engine.recordLoan(state, {
+          personName,
+          accountId: parsed.accountId,
+          amount: parsed.amount,
+          inputCurrency: parsed.inputCurrency
+        });
+        const summary = engine.getFinancialSummary(next);
+        return {
+          state: next,
+          reply: `🤝 Cuenta por cobrar registrada (${personName}).\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
+        };
+      }
+    }
+
+    if ((firstNorm === 'tasa' || firstNorm === 'bcv') && parts.length === 2) {
+      const rate = engine.parseMoney(parts[1]);
+      if (rate > 0) {
+        const next = engine.setBcvRate(state, rate, 'telegram_manual');
+        return { state: next, reply: `✅ Tasa BCV actualizada a ${engine.formatMoneyVE(next.bcvRate)} Bs/$.` };
+      }
+    }
+
+    return {
+      state,
+      matched: false,
+      reply: 'Para registrar sin IA indica monto y cuenta (ej: `gaste 500bs bdv cafe` o `/gasto 500bs bdv cafe`). Para consultar escribe "saldo", "egresos del mes", "cashea" o /ayuda.'
+    };
+  }
+
   const cmd = parts[0].toLowerCase();
 
   if (cmd === '/start') {
@@ -220,15 +413,16 @@ function handleBotCommand(state, rawText) {
     return {
       state,
       reply: [
-        '👋 *Asistente Financiero ($ / Bs)*',
+        '👋 *Billetera $ / Bs*',
         '',
         'Pregúntame directo:',
-        '• ¿Cuánto tengo?',
-        '• ¿Cómo va Cashea?',
-        `• ¿Cómo va ${bizName}?`,
-        '• ¿Quién me debe?',
+        '• Saldo disponible',
+        '• Egresos del mes',
+        '• Obligaciones Cashea',
+        `• Estado de ${bizName}`,
+        '• Cuentas por cobrar',
         '',
-        'O escribe /ayuda para ver los comandos.'
+        'O escribe /ayuda para ver los formatos rápidos.'
       ].join('\n')
     };
   }
@@ -238,7 +432,10 @@ function handleBotCommand(state, rawText) {
   }
 
   if (cmd === '/saldo') {
-    return { state, reply: formatSummaryText(engine.getFinancialSummary(state)) };
+    return {
+      state,
+      reply: formatSummaryText(engine.getFinancialSummary(state), engine.getFinancialProjection(state))
+    };
   }
 
   if (cmd === '/tasa') {
@@ -256,62 +453,81 @@ function handleBotCommand(state, rawText) {
     return { state: next, reply: `✅ Tasa paralela actualizada a ${engine.formatMoneyVE(next.parallelRate)} Bs/$.` };
   }
 
-  if (cmd === '/gasto') {
-    const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2], state.accounts);
-    if (!accountId) {
+  if (cmd === '/gasto' || cmd === '/egreso') {
+    const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+    if (!parsed) {
       return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
-    const desc = parts.slice(3).join(' ').trim() || 'Gasto rápido';
+    const desc = parsed.restTokens.join(' ').trim() || 'Egreso rápido';
     const next = engine.recordExpense(state, {
-      accountId,
-      amount,
-      inputCurrency: inputCurrency || undefined,
+      accountId: parsed.accountId,
+      amount: parsed.amount,
+      inputCurrency: parsed.inputCurrency || undefined,
       category: guessCategory(desc),
       description: desc
     });
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `✅ Gasto registrado: ${desc}.\nDisponible libre real ahora: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+      reply: `✅ Egreso registrado: ${desc}.\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
     };
   }
 
   if (cmd === '/ingreso') {
-    const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2], state.accounts);
-    if (!accountId) {
+    const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+    if (!parsed) {
       return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
-    const maybeSchedule = parts[3] && parts[3].startsWith('tramo_') ? parts[3] : null;
-    const descParts = maybeSchedule ? parts.slice(4) : parts.slice(3);
+    const maybeSchedule = parsed.restTokens[0] && parsed.restTokens[0].startsWith('tramo_') ? parsed.restTokens[0] : null;
+    const descParts = maybeSchedule ? parsed.restTokens.slice(1) : parsed.restTokens;
     const desc = descParts.join(' ').trim() || 'Ingreso registrado';
     const next = engine.recordIncome(state, {
-      accountId,
-      amount,
-      inputCurrency: inputCurrency || undefined,
+      accountId: parsed.accountId,
+      amount: parsed.amount,
+      inputCurrency: parsed.inputCurrency || undefined,
       payScheduleId: maybeSchedule,
       description: desc
     });
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `✅ Ingreso registrado (${desc}).\nDisponible libre real: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+      reply: `✅ Ingreso registrado (${desc}).\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
+    };
+  }
+
+  if (cmd === '/transferir' || cmd === '/traspaso' || cmd === '/cambiar') {
+    const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+    const rest = parsed ? parsed.restTokens.filter(t => !STOPWORDS.has(normalizeToken(t))) : [];
+    const toAccountId = rest[0] ? resolveAccountAlias(rest[0], state.accounts) : null;
+    if (!parsed || !toAccountId || toAccountId === parsed.accountId) {
+      return { state, reply: `Uso: /transferir 20$ binance bdv [motivo] (Cuentas: ${formatAccountsHint(state.accounts)})` };
+    }
+    const desc = rest.slice(1).join(' ').trim() || 'Traspaso entre cuentas';
+    const next = engine.transferBetweenAccounts(state, {
+      fromAccountId: parsed.accountId,
+      toAccountId,
+      amount: parsed.amount,
+      inputCurrency: parsed.inputCurrency || undefined,
+      description: desc
+    });
+    const summary = engine.getFinancialSummary(next);
+    return {
+      state: next,
+      reply: `🔄 Traspaso registrado (${desc}).\nSaldo disponible: $${engine.formatMoneyVE(summary.realAvailableUsd)}.`
     };
   }
 
   if (cmd === '/negocio' || cmd === '/emprendimiento' || cmd === '/cachapa' || cmd === '/chpa') {
-    const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2], state.accounts);
-    if (!accountId) {
+    const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+    if (!parsed) {
       return { state, reply: `Indica una cuenta válida después del monto (${formatAccountsHint(state.accounts)}).` };
     }
     const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
-    const desc = parts.slice(3).join(' ').trim() || `Inversión capital ${bizName}`;
+    const desc = parsed.restTokens.join(' ').trim() || `Inversión capital ${bizName}`;
     const next = engine.recordChpaInvestment(state, {
-      accountId,
-      amount,
-      inputCurrency: inputCurrency || undefined,
+      accountId: parsed.accountId,
+      amount: parsed.amount,
+      inputCurrency: parsed.inputCurrency || undefined,
       description: desc
     });
     const summary = engine.getFinancialSummary(next);
@@ -322,28 +538,27 @@ function handleBotCommand(state, rawText) {
   }
 
   if (cmd === '/preste') {
-    const { amount, inputCurrency } = parseAmountToken(parts[1]);
-    const accountId = resolveAccountAlias(parts[2], state.accounts);
-    const personName = parts.slice(3).join(' ').trim();
-    if (!accountId || !personName) {
+    const parsed = extractAmountAndAccount(parts.slice(1), state.accounts);
+    const personName = parsed ? parsed.restTokens.filter(t => !STOPWORDS.has(normalizeToken(t))).join(' ').trim() : '';
+    if (!parsed || !personName) {
       return { state, reply: `Uso: /preste 10$ efectivo NombrePersona (Cuentas: ${formatAccountsHint(state.accounts)})` };
     }
     const next = engine.recordLoan(state, {
       personName,
-      accountId,
-      amount,
-      inputCurrency: inputCurrency || undefined
+      accountId: parsed.accountId,
+      amount: parsed.amount,
+      inputCurrency: parsed.inputCurrency || undefined
     });
     const summary = engine.getFinancialSummary(next);
     return {
       state: next,
-      reply: `🤝 Préstamo registrado a ${personName}.\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
+      reply: `🤝 Cuenta por cobrar registrada a ${personName}.\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
     };
   }
 
   return {
     state,
-    reply: 'No reconocí ese comando aún. Usa /ayuda para ver los formatos soportados (en la fase nube aquí se conecta Gemini para entender frases libres).'
+    reply: 'No reconocí ese comando aún. Usa /ayuda para ver los formatos disponibles.'
   };
 }
 

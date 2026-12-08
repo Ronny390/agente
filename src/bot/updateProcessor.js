@@ -359,7 +359,7 @@ function buildIncomeAdviceSuffix(state) {
   const parts = [];
   if (proj.fixedPendingThisMonthUsd > 0) {
     const bsTxt = proj.bcvRate > 0 ? ` (~${f(engine.round2(proj.fixedPendingThisMonthUsd * proj.bcvRate))} Bs)` : '';
-    parts.push(`tienes *$${f(proj.fixedPendingThisMonthUsd)}*${bsTxt} en gastos fijos pendientes este mes`);
+    parts.push(`tienes *$${f(proj.fixedPendingThisMonthUsd)}*${bsTxt} en compromisos fijos pendientes este mes`);
   }
   if (proj.casheaDueNext30DaysUsd > 0) {
     parts.push(`*$${f(proj.casheaDueNext30DaysUsd)}* de Cashea en los próximos 30 días`);
@@ -456,7 +456,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Gasto registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).${feeLine}\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
+      message: `✅ Egreso registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).${feeLine}\nSaldo disponible: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -473,7 +473,7 @@ function executeDraftAction(state, draft) {
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Ingreso registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.${buildIncomeAdviceSuffix(next)}`
+      message: `✅ Ingreso registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nSaldo disponible: *$${f(summary.realAvailableUsd)}*.${buildIncomeAdviceSuffix(next)}`
     };
   }
 
@@ -919,7 +919,7 @@ async function handleIncomingMessage(msg, config, deps) {
     if (!hasPhoto && (lowerCmd === '/start' || lowerCmd === 'start')) {
       const reply = tenantUser
         ? `👋 ¡Hola *${escapeMd(tenantUser.name)}*! Tu Telegram ya está conectado a tu cuenta.\nEscribe \`/ayuda\` para ver los comandos o \`/dashboard\` para abrir tu panel.`
-        : '👋 ¡Bienvenido al *Asistente Financiero ($ / Bs)*!\n\nPara conectar tu cuenta privada:\n1. Inicia sesión o regístrate en el Panel Web.\n2. Copia tu código en *Bot Telegram* y envíalo aquí así:\n`/vincular TU_CODIGO`';
+        : '👋 ¡Bienvenido a *Billetera $ / Bs*!\n\nPara conectar tu cuenta privada:\n1. Inicia sesión o solicita acceso en el Panel Web.\n2. Copia tu código en *Bot Telegram* y envíalo aquí así:\n`/vincular TU_CODIGO`';
       const sent = await deps.sendMessage(botToken, chatId, reply);
       return { ignored: false, sent, reply };
     }
@@ -973,10 +973,10 @@ async function handleIncomingMessage(msg, config, deps) {
     const proj = engine.getFinancialProjection(state);
     const lines = [
       `📈 *Proyección ${proj.currentMonth}* (Tasa BCV: ${proj.bcvRate > 0 ? `${f(proj.bcvRate)} Bs/$` : 'Sin definir'})`,
-      `• Ingresos este mes: *$${f(proj.incomeThisMonthUsd)}* (mes anterior: $${f(proj.incomePrevMonthUsd)})`,
-      `• Gastos este mes: *$${f(proj.expensesThisMonthUsd)}*`,
-      `• Gastos fijos mensuales: *$${f(proj.fixedMonthlyTotalUsd)}* (pendientes este mes: *$${f(proj.fixedPendingThisMonthUsd)}*)`,
-      `• Cashea próximos 30 días: *$${f(proj.casheaDueNext30DaysUsd)}*`
+      `• Ingresos netos este mes: *$${f(proj.incomeThisMonthUsd)}* (mes anterior: $${f(proj.incomePrevMonthUsd)})`,
+      `• Egresos este mes: *$${f(proj.expensesThisMonthUsd)}*`,
+      `• Compromisos fijos mensuales: *$${f(proj.fixedMonthlyTotalUsd)}* (pendientes este mes: *$${f(proj.fixedPendingThisMonthUsd)}*)`,
+      `• Obligaciones Cashea (30 días): *$${f(proj.casheaDueNext30DaysUsd)}*`
     ];
     if (proj.goalsProjection.length > 0) {
       lines.push('');
@@ -1054,8 +1054,8 @@ async function handleIncomingMessage(msg, config, deps) {
     activeGeminiKey = aiAccess.apiKey;
   } else if (!activeGeminiKey) {
     const reply = hasPhoto
-      ? '⚠️ Falta `GEMINI_API_KEY` para leer imágenes.'
-      : 'Para frases libres falta `GEMINI_API_KEY`. Mientras tanto usa /ayuda para ver los comandos rápidos.';
+      ? '⚠️ Para leer comprobantes o facturas en foto se requiere `GEMINI_API_KEY`.'
+      : 'Sin API Gemini puedes escribir natural indicando cuenta, ej: `gaste 500bs bdv almuerzo`, `ingreso 20$ binance venta` o `cambiar 20$ binance a bdv`. Usa /ayuda para ver todos los formatos.';
     const sent = await deps.sendMessage(botToken, chatId, reply);
     return { ignored: false, sent, reply };
   }

@@ -103,7 +103,7 @@ async function run() {
     });
     assert.strictEqual(botRes.status, 200);
     const botData = JSON.parse(botRes.raw);
-    assert.ok(botData.reply.includes('Gasto registrado'));
+    assert.ok(botData.reply.includes('Egreso registrado'));
     assert.strictEqual(botData.summary.totalBs, 4825);
 
     const envFile = path.join(tmpDir, '.env');

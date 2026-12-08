@@ -113,8 +113,13 @@ function resolveAiAccess(user, options = {}) {
       reason: 'PLAN_BASIC_NO_AI',
       countTowardsManagedQuota: false,
       message: [
-        'Tu cuenta está en *Plan Básico* (comandos rápidos sin costo de IA).',
-        'Para leer fotos de Pago Móvil/facturas y hablar en lenguaje natural, actualiza a *Plan Pro* o configura tu propia clave gratuita de Gemini en *Bot Telegram / Mi Plan* dentro del Dashboard.'
+        'Tu cuenta está en *Plan Básico*. Sin API puedes escribir indicando cuenta, por ejemplo:',
+        '• `gaste 500bs bdv almuerzo`',
+        '• `ingreso 20$ binance venta`',
+        '• `cambiar 20$ binance a bdv`',
+        '• `egresos del mes` o `saldo`',
+        '',
+        'Para fotos de Pago Móvil/facturas y frases sin cuenta, activa *Plan Pro* o tu clave gratuita de Gemini en *Bot Telegram & Mi Plan*.'
       ].join('\n')
     };
   }
@@ -175,7 +180,7 @@ function resolveAiAccess(user, options = {}) {
       allowed: false,
       reason: 'DAILY_AI_QUOTA_REACHED',
       countTowardsManagedQuota: false,
-      message: `Alcanzaste el límite diario de ${dailyLimit} análisis con IA de tu plan. Mañana se reinicia; mientras tanto puedes seguir usando los comandos rápidos (\`/gasto\`, \`/ingreso\`, \`/ayuda\`).`
+      message: `Alcanzaste el límite diario de ${dailyLimit} análisis con IA de tu plan. Mañana se reinicia; mientras tanto puedes escribir directo indicando cuenta (ej: \`gaste 500bs bdv cafe\`, \`ingreso 20$ binance venta\`) o usar /ayuda.`
     };
   }
 

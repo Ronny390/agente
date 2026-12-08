@@ -573,7 +573,7 @@ async function run() {
   assert.strictEqual(cronOkRes.statusCode, 200);
   assert.strictEqual(storage.getState().bcvRate, 950);
   assert.strictEqual(cronMessages.length, 1);
-  assert.ok(cronMessages[0].msg.includes('Check-in Financiero'));
+  assert.ok(cronMessages[0].msg.includes('Corte diario — Billetera $ / Bs'));
 
   delete process.env.CRON_SECRET;
   delete process.env.TELEGRAM_BOT_TOKEN;

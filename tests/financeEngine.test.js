@@ -199,7 +199,7 @@ test('Parser de comandos tipo Telegram ejecuta /tasa, /gasto y genera check-in',
 
   const checkin = buildDailyCheckInMessage(state, '2026-11-15');
   assert.ok(checkin.includes('ventana de cobro (15–17)'));
-  assert.ok(checkin.includes('Disponible libre real'));
+  assert.ok(checkin.includes('Saldo disponible'));
 });
 
 test('Parsea correctamente formatos venezolanos (130.000,00) y decimales (3.50 / 3,50)', () => {
@@ -248,7 +248,7 @@ test('Anular movimiento erróneo revierte el saldo exacto y protege contra saldo
     accountId: 'bdv_bs',
     amount: 500,
     inputCurrency: 'Bs',
-    category: 'Otros / Antojos',
+    category: 'Gastos discrecionales',
     description: 'Jugo y caramelo'
   });
   const expenseTxId = state.transactions[0].id;
@@ -266,16 +266,38 @@ test('Anular movimiento erróneo revierte el saldo exacto y protege contra saldo
   assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 5000);
 });
 
-test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () => {
+test('Bot entiende consultas y movimientos sin API y clasifica en Gastos discrecionales', () => {
   let state = engine.createDefaultLedger({ bcvRate: 50 });
   state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 5000 });
 
   let res = handleBotCommand(state, '/gasto 500bs bdv jugo y caramelo');
   state = res.state;
-  assert.strictEqual(state.transactions[0].category, 'Otros / Antojos');
+  assert.strictEqual(state.transactions[0].category, 'Gastos discrecionales');
+
+  // Entiende frases sin barra "/" cuando indican verbo + monto + cuenta
+  res = handleBotCommand(state, 'gaste 250 bs en bdv cafe');
+  state = res.state;
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 4250);
+  assert.strictEqual(state.transactions[0].category, 'Gastos discrecionales');
+
+  res = handleBotCommand(state, 'ingreso 20$ binance venta');
+  state = res.state;
+  assert.strictEqual(state.accounts.find(a => a.id === 'binance_usd').balance, 20);
+
+  res = handleBotCommand(state, 'cambie 10$ de binance a bdv');
+  state = res.state;
+  assert.strictEqual(state.accounts.find(a => a.id === 'binance_usd').balance, 10);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 4750);
 
   res = handleBotCommand(state, 'cuanto tengo');
-  assert.ok(res.reply.includes('Disponible libre real'));
+  assert.ok(res.reply.includes('Saldo disponible'));
+
+  res = handleBotCommand(state, 'egresos del mes');
+  assert.ok(res.reply.includes('Ingresos totales'));
+  assert.ok(res.reply.includes('Egresos totales'));
+
+  res = handleBotCommand(state, 'a como esta el bcv');
+  assert.ok(res.reply.includes('50,00 Bs/$'));
 
   res = handleBotCommand(state, 'como va el negocio');
   assert.ok(res.reply.includes('Emprendimiento'));
@@ -286,7 +308,7 @@ test('Bot entiende consultas sin / y clasifica antojos en Otros / Antojos', () =
   assert.ok(res.reply.includes('potes'));
 
   res = handleBotCommand(state, '/start');
-  assert.ok(res.reply.includes('Asistente Financiero'));
+  assert.ok(res.reply.includes('Billetera $ / Bs'));
   assert.ok(!res.reply.includes('Pedro'));
 
   res = handleBotCommand(state, '27.173,23 Banco de venezuela');

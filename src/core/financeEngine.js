@@ -16,12 +16,12 @@ const CATEGORIES = [
   'Casa',
   'Moto / Gasolina',
   'Comida',
-  'Otros / Antojos',
+  'Gastos discrecionales',
   'Personal / Salidas',
   'Comisiones Bancarias',
   'Cuotas Cashea',
   'Capital Emprendimiento',
-  'Préstamos dados',
+  'Cuentas por cobrar',
   'Salud / Imprevistos',
   'Suscripciones / Cloud'
 ];
@@ -32,12 +32,12 @@ const STARTER_CATEGORIES = [
   'Comida / Mercado',
   'Servicios / Internet',
   'Salud',
-  'Ocio / Antojos',
+  'Gastos discrecionales',
   'Mascota',
   'Comisiones Bancarias',
   'Créditos / Cuotas',
   'Capital Emprendimiento',
-  'Préstamos dados',
+  'Cuentas por cobrar',
   'Otros'
 ];
 
@@ -1502,7 +1502,7 @@ function recordLoan(state, { personName, accountId, amount, inputCurrency, note 
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
     ...buildTxRateSnapshot(conv),
-    category: 'Préstamos dados',
+    category: 'Cuentas por cobrar',
     description: `Préstamo a ${String(personName).trim()}${note ? ` (${note})` : ''}`,
     createdAt: new Date().toISOString()
   });
@@ -1564,7 +1564,7 @@ function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, 
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
     ...buildTxRateSnapshot(conv),
-    category: 'Préstamos dados',
+    category: 'Cuentas por cobrar',
     description: `Pago recibido de ${loan.personName}`,
     createdAt: new Date().toISOString()
   });
@@ -1604,7 +1604,7 @@ function contributeToGoal(state, { goalId, amountUsd }) {
   const summary = getFinancialSummary(next);
   if (amount > summary.realAvailableUsd) {
     const err = new Error(
-      `No tienes suficiente disponible libre ($${summary.realAvailableUsd}) para apartar $${amount} a esta meta.`
+      `No tienes saldo disponible suficiente ($${summary.realAvailableUsd}) para apartar $${amount} a esta meta.`
     );
     err.code = 'INSUFFICIENT_FREE_BALANCE';
     throw err;
@@ -2201,7 +2201,7 @@ function getDashboardCharts(state, referenceDate = null) {
         dayEntry.amountBs = round2(dayEntry.amountBs + bs);
         dailyMap.set(dateStr, dayEntry);
 
-        const cat = tx.category || 'Otros / Antojos';
+        const cat = tx.category || 'Gastos discrecionales';
         const catEntry = categoryMap.get(cat) || { category: cat, amountUsd: 0, amountBs: 0 };
         catEntry.amountUsd = round2(catEntry.amountUsd + usd);
         catEntry.amountBs = round2(catEntry.amountBs + bs);

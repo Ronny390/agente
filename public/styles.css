@@ -1124,6 +1124,107 @@ button.small.danger-outline:hover:not(:disabled) {
   color: var(--accent-ink);
   box-shadow: var(--shadow-sm);
 }
+
+/* Public Trust Landing (shown on first web visit before install) */
+.trust-shield-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 0.81rem;
+  line-height: 1.35;
+  margin-bottom: 12px;
+}
+.landing-points {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.landing-point {
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+.landing-point strong {
+  display: block;
+  font-size: 0.86rem;
+  margin-bottom: 2px;
+  color: var(--text);
+}
+.landing-point span {
+  display: block;
+  font-size: 0.77rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* Global responsive guards & password eye toggle */
+html, body {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+input, select {
+  max-width: 100%;
+  min-width: 0;
+}
+.pin-card {
+  max-width: min(440px, 100%);
+}
+.input-row-wrap {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.input-row-wrap input {
+  flex: 1 1 130px;
+  min-width: 0;
+  width: 100%;
+}
+.input-row-wrap button {
+  flex-shrink: 0;
+}
+.pw-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.pw-wrap input {
+  width: 100%;
+  padding-right: 40px;
+}
+.pw-toggle {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pw-toggle:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.pw-toggle:active:not(:disabled) {
+  transform: translateY(-50%);
+}
+@media (max-width: 400px) {
+  .pin-card { padding: 16px; }
+  .input-row-wrap button { width: 100%; }
+  .accounts-grid { grid-template-columns: 1fr; }
+}
 .operate-more-btn {
   padding: 9px 10px !important;
   border-radius: 10px !important;

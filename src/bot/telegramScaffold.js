@@ -12,8 +12,8 @@ function buildDailyCheckInMessage(state, referenceDate) {
   const summary = engine.getFinancialSummary(state);
 
   const lines = [
-    '👋 *Check-in Financiero*',
-    '¿Tuviste algún gasto hoy (ej. mercado, transporte) o pagaste alguna cuota?'
+    '👋 *Corte diario — Billetera $ / Bs*',
+    '¿Registraste algún ingreso, egreso o pago de obligación hoy?'
   ];
 
   const planning = summary.planningConfig || { enabled: true, reserveLabel: 'Casa' };
@@ -31,7 +31,7 @@ function buildDailyCheckInMessage(state, referenceDate) {
   const upcoming = modules.creditsEnabled ? summary.pendingInstallments.slice(0, 3) : [];
   if (upcoming.length > 0) {
     lines.push('');
-    lines.push(`⏳ *Próximas cuotas (${modules.creditLabel}):*`);
+    lines.push(`⏳ *Obligaciones próximas (${modules.creditLabel}):*`);
     for (const q of upcoming) {
       const prov = q.provider ? `[${q.provider}] ` : '';
       lines.push(`• ${q.dueDate}: ${prov}${q.debtDescription} (Cuota #${q.number}) → $${q.amountUsd}`);

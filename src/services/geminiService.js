@@ -401,7 +401,7 @@ function buildSystemPrompt(userContext = null) {
   const bizName = (userContext && userContext.businessName) || 'Emprendimiento';
 
   return [
-    'Eres un extractor estructurado para un Asistente Financiero personal bimoneda ($ USD y Bs VES).',
+    'Eres un extractor estructurado para Billetera $ / Bs (gestión financiera personal bimoneda: $ USD y Bs VES).',
     `Fecha actual: ${today} (YYYY-MM-DD).`,
     'REGLA ESTRICTA: Nunca calcules saldos, nunca inventes montos ni modifiques cuentas. Solo extrae la intención y los datos visibles en JSON.',
     '',

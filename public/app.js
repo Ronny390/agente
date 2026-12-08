@@ -3,8 +3,8 @@ let lastAddedCategory = '';
 const PIN_STORAGE_KEY = 'fin_dashboard_pin';
 const THEME_STORAGE_KEY = 'fin_theme';
 const CATEGORIES = [
-  'Casa', 'Moto / Gasolina', 'Comida', 'Otros / Antojos', 'Personal / Salidas',
-  'Cuotas Cashea', 'Capital Emprendimiento', 'Préstamos dados',
+  'Casa', 'Moto / Gasolina', 'Comida', 'Gastos discrecionales', 'Personal / Salidas',
+  'Cuotas Cashea', 'Capital Emprendimiento', 'Cuentas por cobrar',
   'Salud / Imprevistos', 'Suscripciones / Cloud'
 ];
 const numFmt = new Intl.NumberFormat('es-VE', {
@@ -29,16 +29,16 @@ const ORDER_DEFAULTS = {
 };
 
 const ORDER_LABELS = {
-  home_kpis: 'Balance Principal (KPIs)',
+  home_kpis: 'Saldo disponible (KPIs)',
   home_accounts: 'Mis Cuentas Reales',
-  home_quick: 'Acciones Rápidas',
+  home_quick: 'Atajos',
   chart_weekly: 'Esta semana (Lun–Dom)',
-  chart_daily: 'Gasto por día (mes actual)',
-  chart_categories: 'Distribución por categoría',
-  chart_monthly: 'Ingresos vs Gastos (6 meses)',
-  tbl_cashea: 'Cuotas Pendientes',
-  tbl_planned: 'Gastos Planificados Pendientes',
-  tbl_loans: 'Préstamos por Cobrar',
+  chart_daily: 'Egresos por día (mes actual)',
+  chart_categories: 'Egresos por categoría',
+  chart_monthly: 'Ingresos vs Egresos (6 meses)',
+  tbl_cashea: 'Obligaciones Pendientes',
+  tbl_planned: 'Compromisos Pendientes',
+  tbl_loans: 'Cuentas por Cobrar',
   tbl_tx: 'Últimos Movimientos'
 };
 
@@ -914,8 +914,8 @@ function render(data, opts = {}) {
   document.getElementById('kpiCasheaCard').style.display = modules.creditsEnabled ? 'block' : 'none';
   document.getElementById('tabBtnCredits').style.display = modules.creditsEnabled ? 'inline-flex' : 'none';
   document.getElementById('tabBtnCredits').textContent = modules.creditLabel;
-  document.getElementById('kpiCreditsLabel').textContent = `Deuda ${modules.creditLabel}`;
-  document.getElementById('creditsSectionTitle').textContent = `Cuotas Pendientes (${modules.creditLabel})`;
+  document.getElementById('kpiCreditsLabel').textContent = `Obligaciones (${modules.creditLabel})`;
+  document.getElementById('creditsSectionTitle').textContent = `Obligaciones Pendientes (${modules.creditLabel})`;
   document.getElementById('creditsListSection').style.display = modules.creditsEnabled ? 'block' : 'none';
 
   document.getElementById('kpiBizCard').style.display = modules.businessEnabled ? 'block' : 'none';
@@ -961,16 +961,16 @@ function render(data, opts = {}) {
 
   document.getElementById('kpiCommitted').textContent = `$${fmtNum(summary.plannedPendingUsd + summary.houseReservedUsd + summary.goalsSavedUsd)}`;
   document.getElementById('kpiCommittedLabel').textContent = planning.enabled
-    ? `Planificados + ${planning.reserveLabel} + Metas`
-    : 'Planificados + Metas';
+    ? `Fondo de reserva (${planning.reserveLabel}) y metas`
+    : 'Fondo de reserva y metas';
   document.getElementById('kpiCommittedSub').textContent = planning.enabled
-    ? `Plan: $${fmtNum(summary.plannedPendingUsd)} · ${planning.reserveLabel}: $${fmtNum(summary.houseReservedUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`
-    : `Planificados: $${fmtNum(summary.plannedPendingUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`;
+    ? `Comp.: $${fmtNum(summary.plannedPendingUsd)} · ${planning.reserveLabel}: $${fmtNum(summary.houseReservedUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`
+    : `Compromisos: $${fmtNum(summary.plannedPendingUsd)} · Metas: $${fmtNum(summary.goalsSavedUsd)}`;
 
   document.getElementById('kpiReceivables').textContent = `$${fmtNum(summary.receivablesUsd)}`;
   const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
   document.getElementById('headerBizName').textContent = biz.name;
-  document.getElementById('kpiBizLabel').textContent = `Por Cobrar & ${biz.name}`;
+  document.getElementById('kpiBizLabel').textContent = `Cuentas por cobrar & ${biz.name}`;
   document.getElementById('tabBtnBusiness').textContent = biz.name;
   document.getElementById('incIsChpaLabel').textContent = `Es retorno de ${biz.name} (descuenta capital pendiente antes de contar ganancia)`;
   document.getElementById('chpaStockLabel').textContent = `Stock agregado (${biz.unitLabel})`;
@@ -1002,7 +1002,7 @@ function render(data, opts = {}) {
       }</table>`;
 
   document.getElementById('plannedTable').innerHTML = summary.pendingPlannedExpenses.length === 0
-    ? '<div class="subtitle">Sin gastos planificados pendientes.</div>'
+    ? '<div class="subtitle">Sin compromisos pendientes por ejecutar.</div>'
     : `<table><tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Estimado</th></tr>${
         summary.pendingPlannedExpenses.map(p => `
           <tr><td>${formatDateVE(p.createdAt)}</td><td>${escHtml(p.description)}</td><td>${escHtml(p.category)}</td><td>$${fmtNum(p.estimatedUsd)}</td></tr>
@@ -1010,7 +1010,7 @@ function render(data, opts = {}) {
       }</table>`;
 
   document.getElementById('loansTable').innerHTML = summary.openLoans.length === 0
-    ? '<div class="subtitle">Nadie te debe dinero ahora.</div>'
+    ? '<div class="subtitle">No tienes cuentas por cobrar abiertas.</div>'
     : `<table><tr><th>Fecha</th><th>Persona</th><th>Debe</th><th></th></tr>${
         summary.openLoans.map(l => `
           <tr>
@@ -1169,7 +1169,7 @@ function renderCharts(charts) {
     }).join('');
     const weekRange = `${formatDateVE(charts.weekStartDate)} – ${formatDateVE(charts.weekEndDate)}`;
     const weekSummary = hasWeekTx
-      ? `${charts.weeklyTxCount} mov. (${weekRange}) · Ingresos: $${fmtNum(charts.weeklyTotalIncomeUsd || 0)} · Gastos: $${fmtNum(charts.weeklyTotalExpenseUsd || 0)}`
+      ? `${charts.weeklyTxCount} mov. (${weekRange}) · Ingresos: $${fmtNum(charts.weeklyTotalIncomeUsd || 0)} · Egresos: $${fmtNum(charts.weeklyTotalExpenseUsd || 0)}`
       : `Sin movimientos aún en esta semana (${weekRange}).`;
     weeklyEl.innerHTML = `
       <svg class="svg-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bars}</svg>
@@ -1180,7 +1180,7 @@ function renderCharts(charts) {
   const daily = charts.dailyExpenses || [];
   const dailyEl = document.getElementById('chartDailyExpenses');
   if (daily.length === 0) {
-    dailyEl.innerHTML = '<div class="subtitle">Sin gastos registrados en este mes todavía.</div>';
+    dailyEl.innerHTML = '<div class="subtitle">Sin egresos registrados en este mes todavía.</div>';
   } else {
     const maxDay = Math.max(...daily.map(d => d.amountUsd), 1);
     const w = 320, h = 150, padB = 22, padT = 18;
@@ -1205,7 +1205,7 @@ function renderCharts(charts) {
   const cats = charts.categoryBreakdown || [];
   const catEl = document.getElementById('chartCategories');
   if (cats.length === 0) {
-    catEl.innerHTML = '<div class="subtitle">Sin gastos por categoría este mes.</div>';
+    catEl.innerHTML = '<div class="subtitle">Sin egresos por categoría este mes.</div>';
   } else {
     const palette = ['#0284c7', '#059669', '#d97706', '#8b5cf6', '#db2777', '#e11d48', '#0d9488'];
     catEl.innerHTML = cats.slice(0, 6).map((c, idx) => {
@@ -1228,7 +1228,7 @@ function renderCharts(charts) {
   const monEl = document.getElementById('chartMonthly');
   const hasAny = months.some(m => m.incomeUsd > 0 || m.expenseUsd > 0);
   if (!hasAny) {
-    monEl.innerHTML = '<div class="subtitle">Registra ingresos o gastos para ver la comparativa mensual.</div>';
+    monEl.innerHTML = '<div class="subtitle">Registra ingresos o egresos para ver la comparativa mensual.</div>';
   } else {
     const maxM = Math.max(...months.map(m => Math.max(m.incomeUsd, m.expenseUsd)), 1);
     const w = 320, h = 145, padB = 22, padT = 14;
@@ -1240,7 +1240,7 @@ function renderCharts(charts) {
       const expH = m.expenseUsd > 0 ? Math.max(3, Math.round((m.expenseUsd / maxM) * (h - padB - padT))) : 0;
       return `
         <g>
-          <title>${escHtml(m.label)}: Ingresos $${fmtNum(m.incomeUsd)} · Gastos $${fmtNum(m.expenseUsd)}</title>
+          <title>${escHtml(m.label)}: Ingresos $${fmtNum(m.incomeUsd)} · Egresos $${fmtNum(m.expenseUsd)}</title>
           <rect x="${gx}" y="${h - padB - incH}" width="${bw}" height="${incH}" rx="2" fill="#059669" />
           <rect x="${gx + bw + 2}" y="${h - padB - expH}" width="${bw}" height="${expH}" rx="2" fill="#e11d48" />
           <text x="${gx + bw}" y="${h - 6}" text-anchor="middle" fill="${cTheme.axis}" font-size="8.5">${escHtml(m.label.split(' ')[0])}</text>
@@ -1251,7 +1251,7 @@ function renderCharts(charts) {
       <svg class="svg-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${groups}</svg>
       <div class="chart-legend">
         <span><span class="dot" style="background:#059669;"></span>Ingresos</span>
-        <span><span class="dot" style="background:#e11d48;"></span>Gastos</span>
+        <span><span class="dot" style="background:#e11d48;"></span>Egresos</span>
       </div>
     `;
   }
@@ -1261,7 +1261,7 @@ function renderFixedAndProjection(data) {
   const { summary, projection } = data;
   const fixedItems = summary.fixedExpensesStatus || [];
   document.getElementById('fixedList').innerHTML = fixedItems.length === 0
-    ? '<div class="subtitle">Sin gastos fijos mensuales aún (ej. Comida mamá $100, Internet $38).</div>'
+    ? '<div class="subtitle">Sin compromisos fijos mensuales aún (ej. Alquiler, Internet $38).</div>'
     : fixedItems.map(f => {
         const bsTxt = f.amountBs > 0 ? ` (~${fmtNum(f.amountBs)} Bs)` : '';
         const statusBadge = f.paidThisMonth
@@ -1290,24 +1290,28 @@ function renderFixedAndProjection(data) {
     : 'Crea una meta con fecha para calcular cuota';
   const marginClass = projection.projectedFreeAfterFixedAndGoalsUsd > 0 ? 'ok' : (projection.projectedFreeAfterFixedAndGoalsUsd === 0 ? 'warn' : 'bad');
 
+  const netPeriod = Math.round(((projection.incomeThisMonthUsd || 0) - (projection.expensesThisMonthUsd || 0)) * 100) / 100;
+  const periodLabel = netPeriod >= 0 ? 'Excedente del período' : 'Déficit del período';
+  const periodCls = netPeriod >= 0 ? 'ok' : 'bad';
+
   document.getElementById('projectionGrid').innerHTML = `
     <div class="kpi-mini-card">
-      <div class="kpi-label">Ingresos vs Mes Anterior</div>
-      <div class="kpi-val" style="font-size:1.12rem;">$${fmtNum(projection.incomeThisMonthUsd)}</div>
-      <div class="kpi-sub">Mes pasado: $${fmtNum(projection.incomePrevMonthUsd)} · Gastos mes: $${fmtNum(projection.expensesThisMonthUsd)}</div>
+      <div class="kpi-label">${periodLabel}</div>
+      <div class="kpi-val ${periodCls}" style="font-size:1.12rem;">$${fmtNum(Math.abs(netPeriod))}</div>
+      <div class="kpi-sub">Ingresos: $${fmtNum(projection.incomeThisMonthUsd)} · Egresos: $${fmtNum(projection.expensesThisMonthUsd)} (ant: $${fmtNum(projection.incomePrevMonthUsd)})</div>
     </div>
     <div class="kpi-mini-card">
-      <div class="kpi-label">Gastos Fijos del Mes</div>
+      <div class="kpi-label">Compromisos Fijos del Mes</div>
       <div class="kpi-val warn" style="font-size:1.12rem;">$${fmtNum(projection.fixedPendingThisMonthUsd)} pend.</div>
-      <div class="kpi-sub">Total fijos: $${fmtNum(projection.fixedMonthlyTotalUsd)}/mes · Libre tras fijos: $${fmtNum(summary.afterFixedThisMonthUsd)}</div>
+      <div class="kpi-sub">Total fijos: $${fmtNum(projection.fixedMonthlyTotalUsd)}/mes · Saldo tras fijos: $${fmtNum(summary.afterFixedThisMonthUsd)}</div>
     </div>
     <div class="kpi-mini-card">
-      <div class="kpi-label">Ahorro Necesario Metas</div>
+      <div class="kpi-label">Fondo de Reserva / Metas</div>
       <div class="kpi-val" style="font-size:1.12rem;">${goalMonthlyTxt}</div>
       <div class="kpi-sub">${escHtml(goalSubTxt)}${projection.totalGoalsMonthlyBs > 0 ? ` · ~${fmtNum(projection.totalGoalsMonthlyBs)} Bs/mes` : ''}</div>
     </div>
     <div class="kpi-mini-card">
-      <div class="kpi-label">Margen p/ Nuevo Financiamiento</div>
+      <div class="kpi-label">Margen p/ Nueva Obligación</div>
       <div class="kpi-val ${marginClass}" style="font-size:1.12rem;">$${fmtNum(projection.projectedFreeAfterFixedAndGoalsUsd)}</div>
       <div class="kpi-sub">${projection.hasIncomeHistory ? `Base ingreso: $${fmtNum(projection.baselineMonthlyIncomeUsd)} menos fijos, metas y Cashea 30d` : 'Registra tus primeros ingresos para proyectar con precisión'}</div>
     </div>
@@ -1387,7 +1391,7 @@ function describeOfflineAction(url, body) {
   const amt = body && body.amount ? body.amount : '?';
   const cur = body && body.inputCurrency ? body.inputCurrency : '';
   const desc = body && body.description ? ` · ${body.description}` : '';
-  if (url === '/api/expense') return `Gasto: ${amt} ${cur}${desc}`;
+  if (url === '/api/expense') return `Egreso: ${amt} ${cur}${desc}`;
   if (url === '/api/income') return `Ingreso: ${amt} ${cur}${desc}`;
   if (url === '/api/accounts/transfer') return `Traspaso: ${amt} ${cur}${desc}`;
   return url;
@@ -1658,7 +1662,7 @@ function submitExpense() {
     date: document.getElementById('expDate').value || undefined,
     isPagoMovil,
     explicitFeeBs
-  }, 'Gasto registrado.', ['expAmount', 'expDesc', 'expIsPagoMovil', 'expCustomFee']);
+  }, 'Egreso registrado.', ['expAmount', 'expDesc', 'expIsPagoMovil', 'expCustomFee']);
 }
 function submitIncome() {
   runAction('/api/income', {
@@ -1892,7 +1896,7 @@ function submitPlanned() {
     description: document.getElementById('planDesc').value,
     estimatedUsd: document.getElementById('planAmount').value,
     category: document.getElementById('planCategory').value
-  }, 'Gasto pendiente reservado.', ['planDesc', 'planAmount']);
+  }, 'Compromiso pendiente reservado.', ['planDesc', 'planAmount']);
 }
 function submitChpa() {
   const bizName = (currentData && currentData.summary.businessConfig && currentData.summary.businessConfig.name) || 'Emprendimiento';
@@ -1938,12 +1942,12 @@ function submitLoan() {
     amount: document.getElementById('loanAmount').value,
     note: document.getElementById('loanNote').value,
     date: document.getElementById('loanDate').value || undefined
-  }, 'Préstamo registrado.', ['loanPerson', 'loanAmount', 'loanNote']);
+  }, 'Cuenta por cobrar registrada.', ['loanPerson', 'loanAmount', 'loanNote']);
 }
 function repayLoan(loanId, currency, maxAmount) {
   const accountId = document.getElementById('adjAccount').value;
   openAppModal({
-    title: 'Cobrar préstamo',
+    title: 'Cobrar cuenta por cobrar',
     subtitle: `Monto pendiente: ${fmtNum(maxAmount)} ${currency}. Se sumará a la cuenta seleccionada en Cuentas (${accountId}).`,
     fields: [{ name: 'amount', label: `Monto recibido (${currency})`, inputmode: 'decimal', value: String(maxAmount) }],
     confirmLabel: 'Registrar cobro',
@@ -1980,22 +1984,22 @@ function submitFixed() {
     amountUsd: document.getElementById('fixedAmount').value,
     category: document.getElementById('fixedCategory').value,
     dueDay: document.getElementById('fixedDay').value || 1
-  }, 'Gasto fijo mensual agregado.', ['fixedDesc', 'fixedAmount']);
+  }, 'Compromiso fijo mensual agregado.', ['fixedDesc', 'fixedAmount']);
 }
 function payFixed(fixedExpenseId, markOnly) {
   const accountId = document.getElementById('fixedPayAccount').value;
   runAction('/api/fixed/pay', {
     fixedExpenseId, accountId, markOnly
-  }, markOnly ? 'Marcado como pagado este mes.' : 'Gasto fijo pagado y descontado.');
+  }, markOnly ? 'Marcado como pagado este mes.' : 'Compromiso fijo pagado y descontado.');
 }
 function deleteFixed(fixedExpenseId) {
   openAppModal({
-    title: 'Eliminar gasto fijo mensual',
+    title: 'Eliminar compromiso fijo mensual',
     subtitle: 'Dejará de aparecer en tus compromisos mensuales.',
     confirmLabel: 'Eliminar',
     confirmDanger: true,
     onConfirm: async () => {
-      const ok = await runAction('/api/fixed/delete', { fixedExpenseId }, 'Gasto fijo eliminado.');
+      const ok = await runAction('/api/fixed/delete', { fixedExpenseId }, 'Compromiso fijo eliminado.');
       if (!ok) return false;
     }
   });
@@ -2085,8 +2089,12 @@ function showAuthMode(mode, btn) {
     bioHint.style.display = (showBioBtn && !hasLocalPasskey) ? 'block' : 'none';
   }
   const instWrap = document.getElementById('authInstallWrap');
+  const instBtn = document.getElementById('authInstallBtn');
+  const shareBtn = document.getElementById('authShareBtn');
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-  if (instWrap) instWrap.style.display = (!adminOnly && !isStandalone) ? 'block' : 'none';
+  if (instBtn) instBtn.style.display = (!adminOnly && !isStandalone) ? 'inline-flex' : 'none';
+  if (shareBtn) shareBtn.style.display = adminOnly ? 'none' : 'inline-flex';
+  if (instWrap) instWrap.style.display = adminOnly ? 'none' : 'flex';
 }
 
 let lastPublicRequestMsg = '';
@@ -2198,17 +2206,115 @@ function openPublicSupport(channel) {
   }
 }
 
+function togglePasswordVisibility(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  if (btn) {
+    btn.innerHTML = show
+      ? '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    btn.setAttribute('aria-label', show ? 'Ocultar clave' : 'Mostrar clave');
+  }
+}
+
+function isStandalonePwa() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function enterAuthFromLanding(mode = 'login') {
+  try { localStorage.setItem('fin_skip_landing', '1'); } catch (_) {}
+  const land = document.getElementById('publicLandingPane');
+  const wrap = document.getElementById('saasAuthInteractiveWrap');
+  if (land) land.style.display = 'none';
+  if (wrap) wrap.style.display = 'block';
+  const btn = mode === 'register'
+    ? document.getElementById('authTabRegBtn')
+    : document.getElementById('authTabLoginBtn');
+  showAuthMode(mode, btn);
+}
+
+async function shareApp() {
+  const appUrl = window.location.origin;
+  const shareText = `Uso Billetera $ / Bs para llevar mi saldo en dólares y bolívares al BCV, Cashea y compromisos fijos.\n\nEs 100% privada (no conecta con bancos ni pide claves bancarias). Pide 7 días gratis aquí:\n${appUrl}`;
+
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: 'Billetera $ / Bs',
+        text: 'Control financiero en $ y Bs sin conectar con bancos ni pedir claves.',
+        url: appUrl
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  openAppModal({
+    title: 'Compartir app',
+    subtitle: 'Envía un enlace limpio y seguro para recomendar Billetera $ / Bs:',
+    fields: [
+      { name: 'msg', label: 'Mensaje listo para enviar', value: shareText }
+    ],
+    confirmLabel: 'Copiar invitación',
+    onConfirm: async (vals) => {
+      const txt = vals.msg || shareText;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Invitación copiada. Lista para pegar en WhatsApp o Telegram.', 'success');
+      } catch (_) {
+        window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank', 'noopener');
+      }
+    }
+  });
+}
+
 function showSaasAuthOverlay(errMsg = '') {
   hideBootSplash();
   document.getElementById('adminPanel').style.display = 'none';
   document.getElementById('mainAppContainer').style.display = 'none';
   document.getElementById('saasAuthOverlay').style.display = 'flex';
   renderPublicRequestAccessBox();
-  if (isAdminUrlMode()) {
-    showAuthMode('admin');
-  } else {
-    showAuthMode('login', document.getElementById('authTabLoginBtn'));
+
+  const ref = new URLSearchParams(window.location.search).get('ref');
+  if (ref) {
+    try { localStorage.setItem('fin_referred_by', ref.trim()); } catch (_) {}
   }
+  const savedRef = localStorage.getItem('fin_referred_by') || '';
+  const refBadge = document.getElementById('landingRefBadge');
+  if (refBadge) {
+    if (savedRef) {
+      refBadge.textContent = `Invitado por ${savedRef}`;
+      refBadge.style.display = 'inline-flex';
+    } else {
+      refBadge.style.display = 'none';
+    }
+  }
+
+  const land = document.getElementById('publicLandingPane');
+  const wrap = document.getElementById('saasAuthInteractiveWrap');
+  const shouldShowLanding = !isAdminUrlMode()
+    && !errMsg
+    && !isStandalonePwa()
+    && localStorage.getItem('fin_skip_landing') !== '1';
+
+  if (shouldShowLanding && land && wrap) {
+    land.style.display = 'block';
+    wrap.style.display = 'none';
+    document.getElementById('saasAuthTitle').textContent = 'Billetera $ / Bs';
+    document.getElementById('saasAuthSubtitle').textContent = 'Gestión financiera personal en dólares y bolívares al BCV.';
+  } else {
+    if (land) land.style.display = 'none';
+    if (wrap) wrap.style.display = 'block';
+    if (isAdminUrlMode()) {
+      showAuthMode('admin');
+    } else {
+      showAuthMode('login', document.getElementById('authTabLoginBtn'));
+    }
+  }
+
   const errEl = document.getElementById('saasAuthError');
   if (errMsg) {
     errEl.textContent = errMsg;
@@ -2298,7 +2404,7 @@ function renderQuickStartBanner() {
       id: 'balance',
       chip: 'Saldos',
       title: '2. Fija el saldo real de tus cuentas',
-      desc: 'Indica cuánto tienes hoy para calcular tu Disponible Libre Real.',
+      desc: 'Indica cuánto tienes hoy para calcular tu Saldo disponible.',
       btnLabel: 'Ir a Cuentas',
       action: "openAppView('accounts')",
       done: Number(summary.totalLiquidUsdEquivalent || 0) !== 0
@@ -2308,8 +2414,8 @@ function renderQuickStartBanner() {
       chip: 'Telegram',
       title: '3. Conecta tu Bot de Telegram',
       desc: isBasic
-        ? 'Registra gastos e ingresos rápido por Telegram usando /gasto, /ingreso y /saldo.'
-        : 'Registra gastos desde Telegram por chat, nota de voz o foto en segundos.',
+        ? 'Registra ingresos y egresos rápido por Telegram sin API (ej: gaste 500bs bdv almuerzo).'
+        : 'Registra movimientos desde Telegram por chat, nota de voz o foto en segundos.',
       btnLabel: 'Conectar Telegram',
       action: 'openBotAndPlanTab()',
       done: Array.isArray(u.telegramChatIds) && u.telegramChatIds.length > 0
@@ -2331,7 +2437,7 @@ function renderQuickStartBanner() {
     id: 'first_tx',
     chip: '1er movimiento',
     title: `${stepNum}. Registra tu primer movimiento`,
-    desc: 'Anota un gasto o ingreso de prueba y mira cómo se actualiza tu Disponible Real.',
+    desc: 'Anota un ingreso o egreso de prueba y mira cómo se actualiza tu Saldo disponible.',
     btnLabel: 'Registrar movimiento',
     action: "openOperateSubtab('expense')",
     done: hasAnyMovement
@@ -2917,10 +3023,9 @@ function openAppModal({
   errEl.textContent = '';
 
   const fieldsEl = document.getElementById('appModalFields');
-  fieldsEl.innerHTML = (fields || []).map((f, idx) => `
-    <div>
-      ${f.label ? `<label for="appModalField_${idx}">${escHtml(f.label)}</label>` : ''}
-      <input
+  fieldsEl.innerHTML = (fields || []).map((f, idx) => {
+    const isPw = f.type === 'password';
+    const inpHtml = `<input
         id="appModalField_${idx}"
         type="${escHtml(f.type || 'text')}"
         ${f.inputmode ? `inputmode="${escHtml(f.inputmode)}"` : ''}
@@ -2928,9 +3033,14 @@ function openAppModal({
         placeholder="${escHtml(f.placeholder || '')}"
         style="width:100%;"
         onkeydown="if(event.key==='Enter'){event.preventDefault();submitAppModal();}"
-      />
-    </div>
-  `).join('');
+      />`;
+    return `
+      <div>
+        ${f.label ? `<label for="appModalField_${idx}">${escHtml(f.label)}</label>` : ''}
+        ${isPw ? `<div class="pw-wrap">${inpHtml}<button type="button" class="pw-toggle" onclick="togglePasswordVisibility('appModalField_${idx}', this)" aria-label="Mostrar u ocultar clave"><svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button></div>` : inpHtml}
+      </div>
+    `;
+  }).join('');
 
   const confirmBtn = document.getElementById('appModalConfirmBtn');
   confirmBtn.textContent = confirmLabel;
