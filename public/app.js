@@ -13,11 +13,11 @@ const numFmt = new Intl.NumberFormat('es-VE', {
 });
 
 const VIEW_TITLES = {
-  home: 'Inicio · Resumen',
-  operate: 'Registrar / Mover $',
-  accounts: 'Cuentas Reales',
-  charts: 'Gráficos y Proyección',
-  tables: 'Pendientes y Movimientos',
+  home: 'Billetera $ / Bs',
+  operate: 'Movimientos rápidos',
+  accounts: 'Cuentas y Saldos',
+  charts: 'Gráficos y Metas',
+  tables: 'Historial y Cuotas',
   bot: 'Bot Telegram & Mi Plan',
   config: 'Configuración'
 };
@@ -134,8 +134,12 @@ function applyDomOrderForGroup(group) {
   ORDER_DEFAULTS[group].forEach(id => {
     if (!finalOrder.includes(id)) finalOrder.push(id);
   });
-  finalOrder.forEach(id => {
-    if (byId[id]) container.appendChild(byId[id]);
+  const existingOrder = Array.from(container.children).map(el => el.getAttribute('data-card-id')).filter(Boolean);
+  const targetOrder = finalOrder.filter(id => Boolean(byId[id]));
+  const alreadySame = existingOrder.length === targetOrder.length && existingOrder.every((id, i) => id === targetOrder[i]);
+  if (alreadySame) return;
+  targetOrder.forEach(id => {
+    container.appendChild(byId[id]);
   });
 }
 
@@ -171,7 +175,7 @@ function toggleReorderMode(group, btn) {
   const el = document.getElementById(containerId);
   if (!el) return;
   const active = el.classList.toggle('reorder-active');
-  if (btn) btn.textContent = active ? 'Listo ✓' : (group === 'charts' ? 'Ordenar gráficas ⇅' : (group === 'tables' ? 'Ordenar tablas ⇅' : 'Ordenar tarjetas ⇅'));
+  if (btn) btn.textContent = active ? 'Listo' : (group === 'charts' ? 'Ordenar gráficas' : (group === 'tables' ? 'Ordenar tablas' : 'Ordenar tarjetas'));
 }
 
 function renderConfigOrderLists() {
@@ -225,8 +229,12 @@ function openAppView(viewName, navBtn = null) {
   const matched = navBtn || document.querySelector(`.side-drawer .nav-item[data-view="${viewName}"]`);
   if (matched) matched.classList.add('active');
 
+  document.querySelectorAll('#mobileBottomNav .mbn-item').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-view') === viewName);
+  });
+
   const titleEl = document.getElementById('activeViewTitle');
-  if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || 'Asistente Financiero Personal';
+  if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || 'Billetera $ / Bs';
   toggleSideDrawer(false);
 }
 
@@ -234,9 +242,12 @@ function openOperateSubtab(subName) {
   openAppView('operate');
   const mapBtn = {
     expense: document.querySelector('#view-operate .tab-btn[onclick*="expense"]'),
-    income: document.querySelector('#view-operate .tab-btn[onclick*="income"]')
+    income: document.querySelector('#view-operate .tab-btn[onclick*="income"]'),
+    transfer: document.getElementById('tabBtnTransfer'),
+    cashea: document.getElementById('tabBtnCredits')
   };
   showTab(subName, mapBtn[subName]);
+  if (subName === 'transfer') updateTransferPreview();
 }
 
 function openQuickExpense() {
@@ -299,7 +310,7 @@ function formatTimeVE(iso) {
 function initDefaultDates() {
   const today = todayCaracasISO();
   document.getElementById('todayDisplay').textContent = `Hoy: ${formatDateVE(today)}`;
-  ['expDate', 'incDate', 'chpaDate', 'loanDate'].forEach(id => {
+  ['expDate', 'incDate', 'trfDate', 'chpaDate', 'loanDate'].forEach(id => {
     const el = document.getElementById(id);
     if (el && !el.value) el.value = today;
   });
@@ -471,10 +482,14 @@ async function api(url, method = 'GET', body = null) {
     }, canRetry);
   } catch (err) {
     if (err && err.name === 'AbortError') {
-      throw new Error('El servidor tardó demasiado en responder. Intenta de nuevo.');
+      const e = new Error('El servidor tardó demasiado en responder. Intenta de nuevo.');
+      e.isNetworkError = true;
+      throw e;
     }
     if (err && (err.name === 'TypeError' || String(err.message || '').toLowerCase().includes('fetch'))) {
-      throw new Error('Sin conexión o el servidor está despertando. Espera unos segundos e intenta otra vez.');
+      const e = new Error('Sin conexión o el servidor está despertando. Espera unos segundos e intenta otra vez.');
+      e.isNetworkError = true;
+      throw e;
     }
     throw err;
   } finally {
@@ -496,12 +511,23 @@ async function api(url, method = 'GET', body = null) {
   return data;
 }
 
+function toggleOperateMoreTabs(forceOpen) {
+  const sec = document.getElementById('operateSecondaryTabs');
+  const btn = document.getElementById('btnToggleMoreOperate');
+  if (!sec) return;
+  const open = forceOpen !== undefined ? Boolean(forceOpen) : sec.style.display === 'none';
+  sec.style.display = open ? 'flex' : 'none';
+  if (btn) btn.textContent = open ? 'Menos ▴' : 'Más ▾';
+}
+
 function showTab(name, btn) {
   document.querySelectorAll('.tab-pane').forEach(p => { p.style.display = 'none'; });
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   const pane = document.getElementById('tab-' + name);
   if (pane) pane.style.display = 'block';
   if (btn) btn.classList.add('active');
+  const isPrimary = name === 'expense' || name === 'income' || name === 'transfer';
+  toggleOperateMoreTabs(!isPrimary);
 }
 
 function showConfigSubtab(name, btn) {
@@ -526,13 +552,17 @@ function cfgEnablePlanningNow() {
 }
 
 function populateSelectors(accounts, categoriesList = CATEGORIES, paySchedule = [], planningConfig = {}) {
-  const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'casAccount', 'chpaAccount', 'loanAccount', 'fixedPayAccount'];
+  const accSelectors = ['adjAccount', 'expAccount', 'incAccount', 'trfFromAccount', 'trfToAccount', 'casAccount', 'chpaAccount', 'loanAccount', 'fixedPayAccount'];
   for (const id of accSelectors) {
     const el = document.getElementById(id);
     if (!el) continue;
     const prev = el.value;
     el.innerHTML = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
-    if (prev && accounts.some(a => a.id === prev)) el.value = prev;
+    if (prev && accounts.some(a => a.id === prev)) {
+      el.value = prev;
+    } else if (id === 'trfToAccount' && accounts.length > 1) {
+      el.value = accounts[1].id;
+    }
   }
   const cats = Array.isArray(categoriesList) && categoriesList.length > 0 ? categoriesList : CATEGORIES;
   ['expCategory', 'casCategory', 'planCategory', 'fixedCategory'].forEach(id => {
@@ -626,6 +656,99 @@ function updateConversionPreview() {
   el.textContent = baseLine;
 }
 
+function updateTransferPreview() {
+  if (!currentData) return;
+  const fromEl = document.getElementById('trfFromAccount');
+  const toEl = document.getElementById('trfToAccount');
+  const curEl = document.getElementById('trfCurrency');
+  const amtEl = document.getElementById('trfAmount');
+  const rateSel = document.getElementById('trfRateType');
+  const customWrap = document.getElementById('trfCustomRateWrap');
+  const customInput = document.getElementById('trfCustomRate');
+  const rateTypeWrap = document.getElementById('trfRateTypeWrap');
+  const previewEl = document.getElementById('trfPreview');
+  if (!fromEl || !toEl || !previewEl) return;
+
+  const accounts = (currentData.summary && currentData.summary.accounts) || [];
+  const fromAcc = accounts.find(a => a.id === fromEl.value);
+  const toAcc = accounts.find(a => a.id === toEl.value);
+  if (!fromAcc || !toAcc) { previewEl.textContent = ''; return; }
+  if (fromAcc.id === toAcc.id) {
+    previewEl.className = 'full bad';
+    previewEl.textContent = 'Selecciona dos cuentas distintas para transferir.';
+    return;
+  }
+  const sameCurrency = fromAcc.currency === toAcc.currency;
+  if (rateTypeWrap) rateTypeWrap.style.display = sameCurrency ? 'none' : 'block';
+  const rateMode = rateSel ? rateSel.value : 'bcv';
+  if (customWrap) customWrap.style.display = (!sameCurrency && rateMode === 'custom') ? 'block' : 'none';
+
+  const amount = parseMoneyInput(amtEl ? amtEl.value : '');
+  if (!amount || amount <= 0) {
+    previewEl.className = 'full subtitle';
+    previewEl.textContent = sameCurrency
+      ? `Traspaso directo en ${fromAcc.currency} de ${fromAcc.name} a ${toAcc.name}.`
+      : `Conversión ${fromAcc.currency} → ${toAcc.currency}. Escribe el monto para previsualizar.`;
+    return;
+  }
+
+  const inputCur = curEl ? curEl.value : fromAcc.currency;
+  const bcvRate = currentData.summary.bcvRate || 0;
+  const parRate = currentData.summary.parallelRate || 0;
+  let activeRate = bcvRate;
+  let rateLabel = 'BCV';
+  if (rateMode === 'parallel') {
+    activeRate = parRate;
+    rateLabel = 'Paralela';
+  } else if (rateMode === 'custom') {
+    activeRate = parseMoneyInput(customInput ? customInput.value : '') || 0;
+    rateLabel = 'Manual';
+  }
+
+  if (sameCurrency) {
+    if (inputCur !== fromAcc.currency) {
+      if (activeRate <= 0) {
+        previewEl.className = 'full warn';
+        previewEl.textContent = `Define una tasa ${rateLabel} para convertir ${inputCur} a ${fromAcc.currency}.`;
+        return;
+      }
+    }
+    const moved = inputCur === fromAcc.currency
+      ? amount
+      : (inputCur === 'USD' ? amount * activeRate : amount / activeRate);
+    previewEl.className = 'full ok';
+    previewEl.textContent = `Saldrán ${fmtNum(moved)} ${fromAcc.currency} de ${fromAcc.name} y entrarán ${fmtNum(moved)} ${toAcc.currency} a ${toAcc.name}.`;
+    return;
+  }
+
+  if (activeRate <= 0) {
+    previewEl.className = 'full warn';
+    previewEl.textContent = `Define la tasa ${rateLabel} para calcular el cambio entre ${fromAcc.currency} y ${toAcc.currency}.`;
+    return;
+  }
+
+  const usdAmt = inputCur === 'USD' ? amount : (amount / activeRate);
+  const bsAmt = inputCur === 'Bs' ? amount : (amount * activeRate);
+  const outAmt = fromAcc.currency === 'USD' ? usdAmt : bsAmt;
+  const inAmt = toAcc.currency === 'USD' ? usdAmt : bsAmt;
+  previewEl.className = 'full ok';
+  previewEl.textContent = `Tasa ${rateLabel} (${fmtNum(activeRate)}): salen ${fmtNum(outAmt)} ${fromAcc.currency} de ${fromAcc.name} → entran ${fmtNum(inAmt)} ${toAcc.currency} en ${toAcc.name}.`;
+}
+
+function submitTransfer() {
+  const rateMode = document.getElementById('trfRateType').value;
+  runAction('/api/accounts/transfer', {
+    fromAccountId: document.getElementById('trfFromAccount').value,
+    toAccountId: document.getElementById('trfToAccount').value,
+    inputCurrency: document.getElementById('trfCurrency').value,
+    amount: document.getElementById('trfAmount').value,
+    rateType: rateMode === 'custom' ? 'bcv' : rateMode,
+    customRate: rateMode === 'custom' ? document.getElementById('trfCustomRate').value : null,
+    description: document.getElementById('trfDesc').value,
+    date: document.getElementById('trfDate').value || undefined
+  }, 'Traspaso entre cuentas registrado.', ['trfAmount', 'trfDesc', 'trfCustomRate']);
+}
+
 function calcMonthlyPace(goal) {
   if (!goal.deadline) return '';
   const remaining = Math.max(0, Number(goal.targetUsd) - Number(goal.savedUsd || 0));
@@ -646,12 +769,13 @@ function renderTransactionsOnly() {
   const reversible = new Set([
     'expense', 'income', 'chpa_income', 'chpa_investment',
     'reconcile_loss', 'reconcile_gain', 'balance_adjustment',
-    'cashea_payment'
+    'cashea_payment', 'transfer_out', 'transfer_in'
   ]);
 
   const filtered = (state.transactions || []).filter(t => {
     if (filterType === 'income' && t.type !== 'income' && t.type !== 'chpa_income') return false;
     if (filterType === 'expense' && t.type !== 'expense') return false;
+    if (filterType === 'transfer' && t.type !== 'transfer_out' && t.type !== 'transfer_in') return false;
     if (filterType === 'chpa' && t.type !== 'chpa_income' && t.type !== 'chpa_investment') return false;
     if (filterType === 'loan' && t.type !== 'loan_given' && t.type !== 'loan_repayment') return false;
     if (search) {
@@ -662,57 +786,122 @@ function renderTransactionsOnly() {
   });
 
   document.getElementById('txTable').innerHTML = filtered.length === 0
-    ? '<div class="subtitle">Sin movimientos que coincidan.</div>'
-    : `<table><tr><th>Fecha</th><th>Descripción</th><th>Cuenta</th><th>Monto</th><th></th></tr>${
+    ? '<div class="subtitle" style="padding:10px 2px;">Sin movimientos que coincidan.</div>'
+    : `<div class="tx-feed">${
         filtered.slice(0, 50).map(t => {
           const timeStr = formatTimeVE(t.createdAt);
           const parHint = t.amountUsdParallel > 0 && t.currency === 'Bs'
             ? ` · $${fmtNum(t.amountUsd)} BCV / $${fmtNum(t.amountUsdParallel)} Par.`
             : '';
+          const isTransfer = t.type === 'transfer_out' || t.type === 'transfer_in';
+          const isPositive = t.amountAccount >= 0;
+          const badgeCls = isTransfer ? 'transfer' : (isPositive ? 'in' : 'out');
+          const badgeSym = isTransfer ? '⇄' : (isPositive ? '+' : '−');
+          const amtCls = isTransfer ? 'tx-transfer-amt' : (isPositive ? 'ok' : 'bad');
           return `
-            <tr>
-              <td>
-                <div>${formatDateVE(t.date)}</div>
-                ${timeStr ? `<div class="subtitle" style="font-size:0.74rem;">${escHtml(timeStr)}</div>` : ''}
-              </td>
-              <td>${escHtml(t.description)}<div class="subtitle">${escHtml(t.category)}${escHtml(parHint)}</div></td>
-              <td>${escHtml(t.accountName)}</td>
-              <td class="${t.amountAccount >= 0 ? 'ok' : 'bad'}">${t.amountAccount >= 0 ? '+' : ''}${fmtNum(t.amountAccount)} ${escHtml(t.currency)}</td>
-              <td>${reversible.has(t.type) ? `<button class="small secondary" title="Anular y revertir saldo" onclick="deleteTx('${escHtml(t.id)}')">✕</button>` : ''}</td>
-            </tr>
+            <div class="tx-row">
+              <div class="tx-badge ${badgeCls}" aria-hidden="true">${badgeSym}</div>
+              <div class="tx-main">
+                <div class="tx-desc">${escHtml(t.description)}</div>
+                <div class="tx-meta">
+                  <span class="tx-cat-pill">${escHtml(t.category)}</span>
+                  <span>${escHtml(t.accountName)}</span>
+                  <span>· ${formatDateVE(t.date)}${timeStr ? ` ${escHtml(timeStr)}` : ''}${escHtml(parHint)}</span>
+                </div>
+              </div>
+              <div class="tx-right">
+                <div class="tx-amt ${amtCls}">${isPositive ? '+' : ''}${fmtNum(t.amountAccount)} ${escHtml(t.currency)}</div>
+                ${reversible.has(t.type) ? `<button type="button" class="small secondary tx-void-btn" title="Anular y revertir saldo" onclick="deleteTx('${escHtml(t.id)}')">Anular</button>` : ''}
+              </div>
+            </div>
           `;
         }).join('')
-      }</table>`;
+      }</div>`;
 }
 
 function renderAccountsMarkup(summary) {
   return (summary.accounts || []).map(a => {
     let eqText = `≈ $${fmtNum(a.equivalentUsd)}`;
     if (a.currency === 'Bs' && summary.bcvRate <= 0) {
-      eqText = '<span class="warn">Define tasa BCV para ver en $</span>';
+      eqText = '<span class="warn">Sin tasa BCV</span>';
     } else if (a.currency === 'Bs' && summary.parallelRate > 0 && a.equivalentUsdParallel > 0) {
       eqText = `≈ $${fmtNum(a.equivalentUsd)} BCV · ~$${fmtNum(a.equivalentUsdParallel)} paral.`;
     }
+    const curBadge = a.currency === 'USD' ? 'usd' : 'bs';
     return `
       <div class="account-card">
-        <div>
-          <strong>${escHtml(a.name)}</strong>
-          <div style="font-size:0.76rem; color:var(--muted);">Moneda: ${escHtml(a.currency)}</div>
+        <div class="account-card-left">
+          <div class="account-cur-dot ${curBadge}">${escHtml(a.currency === 'USD' ? '$' : 'Bs')}</div>
+          <div>
+            <strong>${escHtml(a.name)}</strong>
+            <div style="font-size:0.75rem; color:var(--muted);">${escHtml(a.currency === 'USD' ? 'Dólares' : 'Bolívares')}</div>
+          </div>
         </div>
         <div style="text-align:right;">
-          <div><strong>${fmtNum(a.balance)} ${escHtml(a.currency)}</strong></div>
-          <div style="font-size:0.76rem; color:var(--muted);">${eqText}</div>
+          <div class="num" style="font-size:0.98rem;"><strong>${fmtNum(a.balance)} ${escHtml(a.currency)}</strong></div>
+          <div style="font-size:0.75rem; color:var(--muted);">${eqText}</div>
         </div>
       </div>
     `;
   }).join('');
 }
 
-function render(data) {
+function getOfflineCacheKey() {
+  const uid = (saasState && saasState.user && saasState.user.id)
+    ? saasState.user.id
+    : (localStorage.getItem('fin_last_user_id') || 'local');
+  return `fin_offline_snapshot_${uid}`;
+}
+
+function saveOfflineSnapshot(data) {
+  try {
+    if (!data || !data.state || !data.summary) return;
+    if (saasState && saasState.user && saasState.user.id) {
+      localStorage.setItem('fin_last_user_id', saasState.user.id);
+    }
+    localStorage.setItem(getOfflineCacheKey(), JSON.stringify({
+      savedAt: new Date().toISOString(),
+      saasMode: Boolean(saasState.saasMode),
+      user: saasState.user || null,
+      data
+    }));
+  } catch (_) {}
+}
+
+function loadOfflineSnapshot() {
+  try {
+    const raw = localStorage.getItem(getOfflineCacheKey());
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+let isOfflineReadOnly = false;
+function render(data, opts = {}) {
   currentData = data;
+  isOfflineReadOnly = Boolean(opts.offlinePreview);
   if (data.user) saasState.user = data.user;
   if (data.isAdmin !== undefined) saasState.isAdmin = Boolean(data.isAdmin);
   if (data.billingInfo) saasState.billingInfo = data.billingInfo;
+
+  const offEl = document.getElementById('offlineBanner');
+  if (offEl) {
+    if (isOfflineReadOnly) {
+      offEl.style.display = 'flex';
+      offEl.style.justifyContent = 'space-between';
+      offEl.style.alignItems = 'center';
+      offEl.style.gap = '10px';
+      const whenTxt = opts.savedAt ? formatDateTimeVE(opts.savedAt) : 'hace un momento';
+      offEl.innerHTML = `<span>Sin conexión — viendo respaldo (${escHtml(whenTxt)}). Puedes anotar Gasto, Ingreso o Traspaso y se subirán al reconectar.</span><button type="button" class="small" onclick="location.reload()">Reintentar</button>`;
+    } else {
+      offEl.style.display = 'none';
+      saveOfflineSnapshot(data);
+    }
+  }
+  renderOfflineQueueBanner();
+
   if (saasState.saasMode) renderSaasUserUi();
   const { state, summary } = data;
   const planning = summary.planningConfig || { enabled: false, reserveLabel: 'Apartado' };
@@ -754,7 +943,12 @@ function render(data) {
 
   const freeEl = document.getElementById('kpiRealFree');
   freeEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
-  freeEl.className = 'kpi-val ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd === 0 ? 'warn' : 'bad'));
+  freeEl.className = 'kpi-val hero-balance ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd < 0 ? 'bad' : ''));
+  const opBalEl = document.getElementById('operateBalanceVal');
+  if (opBalEl) {
+    opBalEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
+    opBalEl.className = summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd < 0 ? 'bad' : '');
+  }
 
   document.getElementById('kpiLiquid').textContent = `$${fmtNum(summary.totalLiquidUsdEquivalent)}`;
   const parLiq = summary.parallelRate > 0 && summary.totalLiquidUsdParallelEquivalent > 0
@@ -788,7 +982,7 @@ function render(data) {
   if (document.activeElement !== document.getElementById('bizUnitInput')) {
     document.getElementById('bizUnitInput').value = biz.unitLabel;
   }
-  document.getElementById('kpiChpaSub').textContent = `Capital ${biz.name}: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Ganancia: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`;
+  document.getElementById('kpiChpaSub').textContent = `Cap: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Gan: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits}`;
 
   const accHtml = renderAccountsMarkup(summary);
   document.getElementById('accountsList').innerHTML = accHtml;
@@ -855,6 +1049,7 @@ function render(data) {
   renderCharts(data.charts);
   renderConfigPanel(data);
   updateConversionPreview();
+  updateTransferPreview();
   applyAllDomOrders();
 }
 
@@ -1096,24 +1291,24 @@ function renderFixedAndProjection(data) {
   const marginClass = projection.projectedFreeAfterFixedAndGoalsUsd > 0 ? 'ok' : (projection.projectedFreeAfterFixedAndGoalsUsd === 0 ? 'warn' : 'bad');
 
   document.getElementById('projectionGrid').innerHTML = `
-    <div>
+    <div class="kpi-mini-card">
       <div class="kpi-label">Ingresos vs Mes Anterior</div>
-      <div class="kpi-val" style="font-size:1.15rem;">$${fmtNum(projection.incomeThisMonthUsd)}</div>
+      <div class="kpi-val" style="font-size:1.12rem;">$${fmtNum(projection.incomeThisMonthUsd)}</div>
       <div class="kpi-sub">Mes pasado: $${fmtNum(projection.incomePrevMonthUsd)} · Gastos mes: $${fmtNum(projection.expensesThisMonthUsd)}</div>
     </div>
-    <div>
+    <div class="kpi-mini-card">
       <div class="kpi-label">Gastos Fijos del Mes</div>
-      <div class="kpi-val warn" style="font-size:1.15rem;">$${fmtNum(projection.fixedPendingThisMonthUsd)} pend.</div>
+      <div class="kpi-val warn" style="font-size:1.12rem;">$${fmtNum(projection.fixedPendingThisMonthUsd)} pend.</div>
       <div class="kpi-sub">Total fijos: $${fmtNum(projection.fixedMonthlyTotalUsd)}/mes · Libre tras fijos: $${fmtNum(summary.afterFixedThisMonthUsd)}</div>
     </div>
-    <div>
+    <div class="kpi-mini-card">
       <div class="kpi-label">Ahorro Necesario Metas</div>
-      <div class="kpi-val" style="font-size:1.15rem;">${goalMonthlyTxt}</div>
+      <div class="kpi-val" style="font-size:1.12rem;">${goalMonthlyTxt}</div>
       <div class="kpi-sub">${escHtml(goalSubTxt)}${projection.totalGoalsMonthlyBs > 0 ? ` · ~${fmtNum(projection.totalGoalsMonthlyBs)} Bs/mes` : ''}</div>
     </div>
-    <div>
+    <div class="kpi-mini-card">
       <div class="kpi-label">Margen p/ Nuevo Financiamiento</div>
-      <div class="kpi-val ${marginClass}" style="font-size:1.15rem;">$${fmtNum(projection.projectedFreeAfterFixedAndGoalsUsd)}</div>
+      <div class="kpi-val ${marginClass}" style="font-size:1.12rem;">$${fmtNum(projection.projectedFreeAfterFixedAndGoalsUsd)}</div>
       <div class="kpi-sub">${projection.hasIncomeHistory ? `Base ingreso: $${fmtNum(projection.baselineMonthlyIncomeUsd)} menos fijos, metas y Cashea 30d` : 'Registra tus primeros ingresos para proyectar con precisión'}</div>
     </div>
   `;
@@ -1163,6 +1358,125 @@ async function withBtnLock(lockKey, fn, busyLabel = 'Procesando...') {
   }
 }
 
+const OFFLINE_QUEUEABLE_ROUTES = new Set(['/api/expense', '/api/income', '/api/accounts/transfer']);
+
+function getOfflineQueueKey() {
+  const uid = (saasState && saasState.user && saasState.user.id)
+    ? saasState.user.id
+    : (localStorage.getItem('fin_last_user_id') || 'local');
+  return `fin_offline_queue_${uid}`;
+}
+
+function getOfflineQueue() {
+  try {
+    const raw = localStorage.getItem(getOfflineQueueKey());
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveOfflineQueue(list) {
+  try {
+    localStorage.setItem(getOfflineQueueKey(), JSON.stringify(list || []));
+  } catch (_) {}
+}
+
+function describeOfflineAction(url, body) {
+  const amt = body && body.amount ? body.amount : '?';
+  const cur = body && body.inputCurrency ? body.inputCurrency : '';
+  const desc = body && body.description ? ` · ${body.description}` : '';
+  if (url === '/api/expense') return `Gasto: ${amt} ${cur}${desc}`;
+  if (url === '/api/income') return `Ingreso: ${amt} ${cur}${desc}`;
+  if (url === '/api/accounts/transfer') return `Traspaso: ${amt} ${cur}${desc}`;
+  return url;
+}
+
+function enqueueOfflineAction(url, body) {
+  const queue = getOfflineQueue();
+  queue.push({
+    id: `off_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    url,
+    body,
+    label: describeOfflineAction(url, body),
+    createdAt: new Date().toISOString(),
+    error: ''
+  });
+  saveOfflineQueue(queue);
+  renderOfflineQueueBanner();
+}
+
+function discardOfflineQueueItem(itemId) {
+  const next = getOfflineQueue().filter(i => i.id !== itemId);
+  saveOfflineQueue(next);
+  renderOfflineQueueBanner();
+}
+
+function renderOfflineQueueBanner() {
+  const el = document.getElementById('offlineQueueBanner');
+  if (!el) return;
+  const queue = getOfflineQueue();
+  if (queue.length === 0) {
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  el.style.display = 'block';
+  el.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <strong>⏳ ${queue.length} movimiento(s) en cola sin internet</strong>
+      <button type="button" class="small" onclick="syncOfflineQueue()">Sincronizar ahora</button>
+    </div>
+    ${queue.map(item => `
+      <div class="account-row" style="padding:6px 0;">
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:0.84rem; font-weight:600;">${escHtml(item.label)}</div>
+          ${item.error ? `<div class="bad" style="font-size:0.75rem;">${escHtml(item.error)}</div>` : `<div class="subtitle" style="font-size:0.75rem;">Guardado ${escHtml(formatTimeVE(item.createdAt) || 'ahora')}</div>`}
+        </div>
+        <button type="button" class="small danger-outline" onclick="discardOfflineQueueItem('${escHtml(item.id)}')">Quitar</button>
+      </div>
+    `).join('')}
+  `;
+}
+
+let offlineSyncInFlight = false;
+async function syncOfflineQueue() {
+  if (offlineSyncInFlight || !navigator.onLine) return;
+  const queue = getOfflineQueue();
+  if (queue.length === 0) return;
+  offlineSyncInFlight = true;
+  let syncedCount = 0;
+  try {
+    const remaining = [...queue];
+    while (remaining.length > 0) {
+      const item = remaining[0];
+      try {
+        const data = await api(item.url, 'POST', item.body);
+        remaining.shift();
+        saveOfflineQueue(remaining);
+        syncedCount += 1;
+        render(data);
+      } catch (err) {
+        if (err && err.isNetworkError) {
+          break;
+        }
+        remaining[0] = { ...item, error: err.message || 'Rechazado por el servidor' };
+        saveOfflineQueue(remaining);
+        renderOfflineQueueBanner();
+        showToast(`No se pudo subir "${item.label}": ${err.message}`, 'error');
+        break;
+      }
+    }
+    renderOfflineQueueBanner();
+    if (syncedCount > 0) {
+      showToast(`✅ ${syncedCount} movimiento(s) sincronizado(s) con el servidor.`, 'success');
+    }
+  } finally {
+    offlineSyncInFlight = false;
+  }
+}
+
 async function runAction(url, body, okMsg, clearIds = []) {
   if (actionInFlight) return false;
   actionInFlight = true;
@@ -1176,6 +1490,12 @@ async function runAction(url, body, okMsg, clearIds = []) {
     activeBtn.style.opacity = '0.7';
   }
   try {
+    if (!navigator.onLine && OFFLINE_QUEUEABLE_ROUTES.has(url)) {
+      enqueueOfflineAction(url, body);
+      clearInputs(clearIds);
+      showToast('Sin internet: guardado en cola local. Se subirá al reconectar.', 'success');
+      return true;
+    }
     const data = await api(url, 'POST', body);
     clearInputs(clearIds);
     render(data);
@@ -1183,6 +1503,12 @@ async function runAction(url, body, okMsg, clearIds = []) {
     if (okMsg) showToast(okMsg, 'success');
     return true;
   } catch (err) {
+    if (err && err.isNetworkError && OFFLINE_QUEUEABLE_ROUTES.has(url)) {
+      enqueueOfflineAction(url, body);
+      clearInputs(clearIds);
+      showToast('Sin conexión: guardado en cola local. Se subirá al reconectar.', 'success');
+      return true;
+    }
     showToast(err.message, 'error');
     return false;
   } finally {
@@ -1280,24 +1606,42 @@ function reconcileBalance() {
     showToast('Escribe en la casilla el saldo real que dice tu banco.', 'error');
     return;
   }
-  const note = prompt('¿Nota opcional del descuadre? (ej. gasto olvidado en la calle)', '');
-  if (note === null) return;
-  runAction('/api/accounts/reconcile', {
-    accountId: document.getElementById('adjAccount').value,
-    realBalance,
-    note
-  }, 'Cuenta conciliada con tu banco.', ['adjBalance']);
+  const accountId = document.getElementById('adjAccount').value;
+  openAppModal({
+    title: 'Cuadrar saldo con el banco',
+    subtitle: `Se registrará el ajuste frente al saldo real (${realBalance}) en la cuenta seleccionada.`,
+    fields: [{ name: 'note', label: 'Nota opcional del descuadre', placeholder: 'Ej. Gasto olvidado en la calle' }],
+    confirmLabel: 'Cuadrar ahora',
+    onConfirm: async (vals) => {
+      const ok = await runAction('/api/accounts/reconcile', {
+        accountId,
+        realBalance,
+        note: vals.note || ''
+      }, 'Cuenta conciliada con tu banco.', ['adjBalance']);
+      if (!ok) return false;
+    }
+  });
 }
 function deleteTx(transactionId) {
   const tx = currentData && (currentData.state.transactions || []).find(t => t.id === transactionId);
-  let msg = '¿Anular este movimiento y devolver su monto a la cuenta?';
+  let msg = 'Se revertirá este movimiento y se devolverá el monto exacto a la cuenta.';
   if (tx && tx.type === 'cashea_payment') {
-    msg = '¿Anular este pago de cuota Cashea? Se devolverá el monto a la cuenta y la cuota volverá a quedar pendiente.';
+    msg = 'Se devolverá el monto a la cuenta y esta cuota Cashea volverá a quedar pendiente.';
+  } else if (tx && (tx.type === 'transfer_out' || tx.type === 'transfer_in')) {
+    msg = 'Se anulará el traspaso completo y se restaurarán los saldos en ambas cuentas.';
   } else if (tx && tx.meta && tx.meta.feeTxId) {
-    msg = '¿Anular este movimiento y su comisión Pago Móvil ligada? Se devolverá el total a la cuenta.';
+    msg = 'Se anulará este movimiento junto con su comisión Pago Móvil ligada.';
   }
-  if (!confirm(msg)) return;
-  runAction('/api/transactions/delete', { transactionId }, 'Movimiento anulado y saldo revertido.');
+  openAppModal({
+    title: '¿Anular movimiento?',
+    subtitle: msg,
+    confirmLabel: 'Anular y revertir',
+    confirmDanger: true,
+    onConfirm: async () => {
+      const ok = await runAction('/api/transactions/delete', { transactionId }, 'Movimiento anulado y saldo revertido.');
+      if (!ok) return false;
+    }
+  });
 }
 function submitExpense() {
   const pmEl = document.getElementById('expIsPagoMovil');
@@ -1458,13 +1802,29 @@ function cfgAddAccount() {
   }, 'Cuenta agregada.', ['cfgAccName']);
 }
 function cfgRenameAccount(accountId, currentName) {
-  const name = prompt('Nuevo nombre para la cuenta:', currentName);
-  if (!name) return;
-  runAction('/api/accounts/rename', { accountId, name }, 'Cuenta renombrada.');
+  openAppModal({
+    title: 'Renombrar cuenta',
+    subtitle: 'El historial de transacciones conservará sus registros.',
+    fields: [{ name: 'name', label: 'Nuevo nombre', value: currentName || '', placeholder: 'Ej. Banesco' }],
+    confirmLabel: 'Guardar nombre',
+    onConfirm: async (vals) => {
+      if (!String(vals.name || '').trim()) throw new Error('Escribe un nombre válido.');
+      const ok = await runAction('/api/accounts/rename', { accountId, name: vals.name.trim() }, 'Cuenta renombrada.');
+      if (!ok) return false;
+    }
+  });
 }
 function cfgDeleteAccount(accountId) {
-  if (!confirm('¿Eliminar esta cuenta? (Debe estar en 0).')) return;
-  runAction('/api/accounts/delete', { accountId }, 'Cuenta eliminada.');
+  openAppModal({
+    title: 'Eliminar cuenta',
+    subtitle: 'La cuenta debe tener saldo 0 para poder eliminarse.',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      const ok = await runAction('/api/accounts/delete', { accountId }, 'Cuenta eliminada.');
+      if (!ok) return false;
+    }
+  });
 }
 async function cfgAddCategory() {
   const name = document.getElementById('cfgCatName').value.trim();
@@ -1473,13 +1833,29 @@ async function cfgAddCategory() {
   if (!ok) lastAddedCategory = '';
 }
 function cfgRenameCategory(oldName) {
-  const newName = prompt('Nuevo nombre para la categoría:', oldName);
-  if (!newName) return;
-  runAction('/api/categories/rename', { oldName, newName }, 'Categoría renombrada.');
+  openAppModal({
+    title: 'Renombrar categoría',
+    subtitle: `Nombre actual: ${oldName}`,
+    fields: [{ name: 'newName', label: 'Nuevo nombre', value: oldName || '' }],
+    confirmLabel: 'Renombrar',
+    onConfirm: async (vals) => {
+      if (!String(vals.newName || '').trim()) throw new Error('Escribe un nombre válido.');
+      const ok = await runAction('/api/categories/rename', { oldName, newName: vals.newName.trim() }, 'Categoría renombrada.');
+      if (!ok) return false;
+    }
+  });
 }
 function cfgDeleteCategory(name) {
-  if (!confirm(`¿Eliminar categoría "${name}"?`)) return;
-  runAction('/api/categories/delete', { name }, 'Categoría eliminada.');
+  openAppModal({
+    title: `Eliminar categoría "${name}"`,
+    subtitle: 'Ya no aparecerá como opción para futuros gastos.',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      const ok = await runAction('/api/categories/delete', { name }, 'Categoría eliminada.');
+      if (!ok) return false;
+    }
+  });
 }
 function cfgSavePlanning() {
   runAction('/api/planning/config', {
@@ -1535,6 +1911,25 @@ function saveBusinessConfig() {
     unitLabel: document.getElementById('bizUnitInput').value
   }, 'Nombre de negocio actualizado.');
 }
+function openBusinessConfigModal() {
+  const biz = (currentData && currentData.summary && currentData.summary.businessConfig) || { name: 'Emprendimiento', unitLabel: 'unidades' };
+  openAppModal({
+    title: 'Personalizar Emprendimiento',
+    subtitle: 'Cambia el nombre de tu negocio y la unidad de stock (también editable en Configuración → Módulos).',
+    fields: [
+      { name: 'name', label: 'Nombre del negocio', value: biz.name || 'Emprendimiento', placeholder: 'Ej. Tienda, Cachapa, Barbería' },
+      { name: 'unitLabel', label: 'Unidad de medida', value: biz.unitLabel || 'unidades', placeholder: 'Ej. potes, piezas, kg' }
+    ],
+    confirmLabel: 'Guardar cambios',
+    onConfirm: async (vals) => {
+      const ok = await runAction('/api/business/config', {
+        name: vals.name,
+        unitLabel: vals.unitLabel
+      }, 'Nombre de negocio actualizado.');
+      if (!ok) return false;
+    }
+  });
+}
 function submitLoan() {
   runAction('/api/loans', {
     personName: document.getElementById('loanPerson').value,
@@ -1546,10 +1941,18 @@ function submitLoan() {
   }, 'Préstamo registrado.', ['loanPerson', 'loanAmount', 'loanNote']);
 }
 function repayLoan(loanId, currency, maxAmount) {
-  const val = prompt(`¿Cuánto te pagó en ${currency}?`, maxAmount);
-  if (!val) return;
   const accountId = document.getElementById('adjAccount').value;
-  runAction('/api/loans/repay', { loanId, accountId, amount: val, inputCurrency: currency }, 'Cobro registrado.');
+  openAppModal({
+    title: 'Cobrar préstamo',
+    subtitle: `Monto pendiente: ${fmtNum(maxAmount)} ${currency}. Se sumará a la cuenta seleccionada en Cuentas (${accountId}).`,
+    fields: [{ name: 'amount', label: `Monto recibido (${currency})`, inputmode: 'decimal', value: String(maxAmount) }],
+    confirmLabel: 'Registrar cobro',
+    onConfirm: async (vals) => {
+      if (!String(vals.amount || '').trim()) throw new Error('Indica el monto recibido.');
+      const ok = await runAction('/api/loans/repay', { loanId, accountId, amount: vals.amount, inputCurrency: currency }, 'Cobro registrado.');
+      if (!ok) return false;
+    }
+  });
 }
 function submitGoal() {
   runAction('/api/goals', {
@@ -1559,9 +1962,17 @@ function submitGoal() {
   }, 'Meta creada.', ['goalName', 'goalTarget', 'goalDeadline']);
 }
 function contributeGoal(goalId) {
-  const val = prompt('¿Cuánto quieres apartar en $ para esta meta?', '10');
-  if (!val) return;
-  runAction('/api/goals/contribute', { goalId, amountUsd: val }, 'Aporte guardado en meta.');
+  openAppModal({
+    title: 'Aportar a meta',
+    subtitle: 'Se reservará este monto en dólares dentro de tu meta de ahorro.',
+    fields: [{ name: 'amountUsd', label: 'Monto a apartar ($ USD)', inputmode: 'decimal', value: '10' }],
+    confirmLabel: 'Guardar aporte',
+    onConfirm: async (vals) => {
+      if (!String(vals.amountUsd || '').trim()) throw new Error('Indica el monto en dólares.');
+      const ok = await runAction('/api/goals/contribute', { goalId, amountUsd: vals.amountUsd }, 'Aporte guardado en meta.');
+      if (!ok) return false;
+    }
+  });
 }
 function submitFixed() {
   runAction('/api/fixed', {
@@ -1578,8 +1989,16 @@ function payFixed(fixedExpenseId, markOnly) {
   }, markOnly ? 'Marcado como pagado este mes.' : 'Gasto fijo pagado y descontado.');
 }
 function deleteFixed(fixedExpenseId) {
-  if (!confirm('¿Eliminar este gasto fijo mensual?')) return;
-  runAction('/api/fixed/delete', { fixedExpenseId }, 'Gasto fijo eliminado.');
+  openAppModal({
+    title: 'Eliminar gasto fijo mensual',
+    subtitle: 'Dejará de aparecer en tus compromisos mensuales.',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      const ok = await runAction('/api/fixed/delete', { fixedExpenseId }, 'Gasto fijo eliminado.');
+      if (!ok) return false;
+    }
+  });
 }
 async function sendBotCmd() {
   return withBtnLock('botCmd', async () => {
@@ -1645,10 +2064,10 @@ function b64UrlToBuf(b64url) {
 function showAuthMode(mode, btn) {
   const adminOnly = mode === 'admin';
   document.getElementById('saasPublicAuthTabs').style.display = adminOnly ? 'none' : 'grid';
-  document.getElementById('saasAuthTitle').textContent = adminOnly ? 'Acceso Privado Administrador' : 'Asistente Financiero ($ / Bs)';
+  document.getElementById('saasAuthTitle').textContent = adminOnly ? 'Acceso Privado Administrador' : 'Billetera $ / Bs';
   document.getElementById('saasAuthSubtitle').textContent = adminOnly
     ? 'Zona de emergencia del administrador.'
-    : 'Control personal bimoneda, cuentas reales, créditos, metas y bot de Telegram privado.';
+    : 'Tus cuentas en dólares y bolívares, tasas BCV y metas en un solo lugar.';
 
   document.querySelectorAll('#saasAuthOverlay .subtab-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
@@ -1741,7 +2160,7 @@ async function submitAccessRequest() {
       });
       const req = data.request || {};
       const cycleTxt = requestedCycle === 'annual' ? '1 año' : (requestedCycle === 'monthly' ? '1 mes' : '7 días gratis');
-      lastPublicRequestMsg = `Hola, acabo de enviar mi solicitud para el Asistente Financiero:\n• Nombre: ${req.name}\n• Contacto: ${req.phone || req.email}\n• Plan: ${formatTierLabel(req.requestedTier)} (${cycleTxt})${req.reference ? `\n• Ref: ${req.reference}` : ''}`;
+      lastPublicRequestMsg = `Hola, acabo de enviar mi solicitud para Billetera $ / Bs:\n• Nombre: ${req.name}\n• Contacto: ${req.phone || req.email}\n• Plan: ${formatTierLabel(req.requestedTier)} (${cycleTxt})${req.reference ? `\n• Ref: ${req.reference}` : ''}`;
       document.getElementById('reqAccessSentSummary').textContent =
         `${req.name} · ${req.phone || req.email} · ${cycleTxt}. Cuando el administrador apruebe tu solicitud podrás entrar con tu teléfono y clave.`;
       document.getElementById('reqAccessFormWrap').style.display = 'none';
@@ -1767,7 +2186,7 @@ function showSaasAuthError(errMsg = '') {
 
 function openPublicSupport(channel) {
   const b = saasState.billingInfo || {};
-  const msg = lastPublicRequestMsg || 'Hola, solicité acceso al Asistente Financiero ($ / Bs).';
+  const msg = lastPublicRequestMsg || 'Hola, solicité acceso a Billetera $ / Bs.';
   if (channel === 'telegram' && b.telegramHandle) {
     const handle = String(b.telegramHandle).replace(/^@+/, '');
     window.open(`https://t.me/${encodeURIComponent(handle)}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
@@ -2232,16 +2651,17 @@ async function registerBiometricPasskey() {
 }
 
 async function deleteBiometricPasskey(credentialId) {
-  if (!confirm('¿Quitar este acceso biométrico?')) return;
-  return withBtnLock(`bioDel:${credentialId}`, async () => {
-    try {
+  openAppModal({
+    title: 'Quitar acceso biométrico',
+    subtitle: 'Tendrás que usar tu clave manual en este dispositivo si quitas la huella/Face ID.',
+    confirmLabel: 'Quitar dispositivo',
+    confirmDanger: true,
+    onConfirm: async () => {
       const res = await api('/api/auth/webauthn/delete', 'POST', { credentialId });
       saasState.user = res.user;
       renderBiometricPanel();
       renderQuickStartBanner();
       showToast('Acceso biométrico eliminado.', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
     }
   });
 }
@@ -2397,16 +2817,17 @@ async function saasRegenerateLinkCode() {
   });
 }
 
-async function saasUnlinkChat(chatId) {
-  if (!confirm(`¿Desvincular chat ${chatId}?`)) return;
-  return withBtnLock(`unlink:${chatId}`, async () => {
-    try {
+function saasUnlinkChat(chatId) {
+  openAppModal({
+    title: 'Desvincular Telegram',
+    subtitle: `Se desconectará el chat ${chatId} de tu cuenta. Podrás volver a vincularlo luego.`,
+    confirmLabel: 'Desvincular',
+    confirmDanger: true,
+    onConfirm: async () => {
       const data = await api('/api/user/telegram/unlink', 'POST', { chatId });
       saasState.user = data.user;
       renderSaasUserUi();
       showToast('Chat desvinculado.', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
     }
   });
 }
@@ -2438,16 +2859,17 @@ async function saasTestGeminiKey() {
   }, 'Probando...');
 }
 
-async function saasDeleteGeminiKey() {
-  if (!confirm('¿Eliminar tu clave Gemini guardada?')) return;
-  return withBtnLock('delGem', async () => {
-    try {
+function saasDeleteGeminiKey() {
+  openAppModal({
+    title: 'Quitar clave de Gemini',
+    subtitle: 'Se borrará tu API Key cifrada de Google AI Studio. Podrás volver a guardarla cuando quieras.',
+    confirmLabel: 'Quitar clave',
+    confirmDanger: true,
+    onConfirm: async () => {
       const data = await api('/api/user/gemini', 'POST', { apiKey: '' });
       saasState.user = data.user;
       renderSaasUserUi();
       showToast('Clave Gemini eliminada.', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
     }
   });
 }
@@ -2470,8 +2892,96 @@ async function saasSubmitPaymentReport() {
   }, 'Enviando...');
 }
 
-let adminCache = { users: [], payments: [], accessRequests: [] };
+let adminCache = { users: [], payments: [], accessRequests: [], securityLogs: [] };
+let admUserFilter = 'all';
 let lastAdminReply = { phone: '', text: '' };
+let activeModalConfig = null;
+
+function openAppModal({
+  title = 'Confirmar',
+  subtitle = '',
+  fields = [],
+  confirmLabel = 'Confirmar',
+  confirmDanger = false,
+  onConfirm = null
+} = {}) {
+  const modal = document.getElementById('appModal');
+  if (!modal) return;
+  activeModalConfig = { fields, onConfirm };
+  document.getElementById('appModalTitle').textContent = title;
+  const subEl = document.getElementById('appModalSubtitle');
+  subEl.textContent = subtitle || '';
+  subEl.style.display = subtitle ? 'block' : 'none';
+  const errEl = document.getElementById('appModalError');
+  errEl.style.display = 'none';
+  errEl.textContent = '';
+
+  const fieldsEl = document.getElementById('appModalFields');
+  fieldsEl.innerHTML = (fields || []).map((f, idx) => `
+    <div>
+      ${f.label ? `<label for="appModalField_${idx}">${escHtml(f.label)}</label>` : ''}
+      <input
+        id="appModalField_${idx}"
+        type="${escHtml(f.type || 'text')}"
+        ${f.inputmode ? `inputmode="${escHtml(f.inputmode)}"` : ''}
+        value="${escHtml(f.value != null ? f.value : '')}"
+        placeholder="${escHtml(f.placeholder || '')}"
+        style="width:100%;"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();submitAppModal();}"
+      />
+    </div>
+  `).join('');
+
+  const confirmBtn = document.getElementById('appModalConfirmBtn');
+  confirmBtn.textContent = confirmLabel;
+  confirmBtn.className = confirmDanger ? 'danger' : '';
+  confirmBtn.disabled = false;
+  modal.style.display = 'flex';
+  setTimeout(() => {
+    const firstInput = fieldsEl.querySelector('input');
+    if (firstInput) firstInput.focus();
+  }, 40);
+}
+
+function closeAppModal() {
+  const modal = document.getElementById('appModal');
+  if (modal) modal.style.display = 'none';
+  activeModalConfig = null;
+}
+
+async function submitAppModal() {
+  if (!activeModalConfig || typeof activeModalConfig.onConfirm !== 'function') {
+    closeAppModal();
+    return;
+  }
+  const values = {};
+  (activeModalConfig.fields || []).forEach((f, idx) => {
+    const el = document.getElementById(`appModalField_${idx}`);
+    values[f.name] = el ? el.value : '';
+  });
+  const btn = document.getElementById('appModalConfirmBtn');
+  const errEl = document.getElementById('appModalError');
+  const prevText = btn ? btn.textContent : 'Confirmar';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Procesando...';
+  }
+  if (errEl) errEl.style.display = 'none';
+  try {
+    const ok = await activeModalConfig.onConfirm(values);
+    if (ok !== false) closeAppModal();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || 'No se pudo completar la acción.';
+      errEl.style.display = 'block';
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
 
 function showAdminReplyBanner(phone, text) {
   lastAdminReply = { phone: String(phone || '').replace(/\D+/g, ''), text };
@@ -2522,18 +3032,57 @@ function formatContactLine(phone, email) {
   return parts.join(' · ') || 'Sin contacto';
 }
 
+function matchesAdminFilter(u, filter) {
+  const lic = u.license || {};
+  const st = lic.effectiveStatus || u.planStatus;
+  if (filter === 'expiring') {
+    return Boolean(lic.active && typeof lic.daysRemaining === 'number' && lic.daysRemaining <= 5);
+  }
+  if (filter === 'expired') return !lic.active && st !== 'suspended';
+  if (filter === 'trial') return Boolean(lic.active && st === 'trial');
+  if (filter === 'suspended') return u.planStatus === 'suspended';
+  if (filter === 'admins') return Boolean(u.isAdmin);
+  return true;
+}
+
+function setAdminUserFilter(filter) {
+  admUserFilter = filter || 'all';
+  renderAdminUsersTable();
+}
+
 function renderAdminUsersTable() {
+  const allUsers = adminCache.users || [];
+  const pillsEl = document.getElementById('admUserFilterPills');
+  if (pillsEl) {
+    const defs = [
+      { key: 'all', label: 'Todos' },
+      { key: 'expiring', label: 'Por vencer (≤5d)' },
+      { key: 'expired', label: 'Vencidos' },
+      { key: 'trial', label: 'Prueba' },
+      { key: 'suspended', label: 'Suspendidos' },
+      { key: 'admins', label: 'Admins' }
+    ];
+    pillsEl.innerHTML = defs.map(d => {
+      const cnt = allUsers.filter(u => matchesAdminFilter(u, d.key)).length;
+      return `<button type="button" class="filter-chip${admUserFilter === d.key ? ' active' : ''}" onclick="setAdminUserFilter('${d.key}')">${escHtml(d.label)} (${cnt})</button>`;
+    }).join('');
+  }
+
   const search = (document.getElementById('admUserSearch') && document.getElementById('admUserSearch').value || '').toLowerCase().trim();
-  const users = (adminCache.users || []).filter(u => {
+  const users = allUsers.filter(u => {
+    if (!matchesAdminFilter(u, admUserFilter)) return false;
     if (!search) return true;
     return `${u.name} ${u.phone} ${u.email}`.toLowerCase().includes(search);
   });
   document.getElementById('adminUsersTable').innerHTML = users.length === 0
-    ? '<div class="subtitle">Sin clientes que coincidan.</div>'
+    ? '<div class="subtitle">Sin clientes que coincidan con este filtro.</div>'
     : users.map(u => {
         const lic = u.license || {};
         const st = lic.effectiveStatus || u.planStatus;
         const chatsCount = (u.telegramChatIds || []).length;
+        const isExpiringSoon = lic.active && typeof lic.daysRemaining === 'number' && lic.daysRemaining <= 5;
+        const canManageAdmin = !u.isEnvAdmin && !(saasState.user && saasState.user.id === u.id);
+        const aiCount = u.aiUsage && u.aiUsage.count ? u.aiUsage.count : 0;
         return `
           <div class="adm-item-card">
             <div style="flex:1 1 240px; min-width:0;">
@@ -2541,15 +3090,16 @@ function renderAdminUsersTable() {
                 <strong>${escHtml(u.name)}</strong>
                 ${u.isAdmin ? '<span class="badge-pill ok">Admin</span>' : ''}
                 <span class="badge-pill ${lic.active ? 'ok' : 'bad'}">${escHtml(formatStatusEs(st))}</span>
+                ${isExpiringSoon ? `<span class="badge-pill warn">Vence en ${lic.daysRemaining}d</span>` : ''}
               </div>
               <div class="subtitle" style="margin-bottom:4px;">${escHtml(formatContactLine(u.phone, u.email))}</div>
               <div class="subtitle">
                 Vence: <strong>${formatDateVE(u.expiresAt)}</strong> (${lic.daysRemaining || 0}d) ·
-                Telegram: <strong>${chatsCount}</strong> chat(s) · Código: <code>${escHtml(u.linkCode)}</code>
+                Telegram: <strong>${chatsCount}</strong> chat(s) · Código: <code>${escHtml(u.linkCode)}</code>${aiCount > 0 || u.hasGeminiKey ? ` · IA Hoy: <strong>${aiCount}</strong>` : ''}
               </div>
             </div>
-            <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end; flex:1 1 260px;">
-              <select onchange="adminChangeUserTier('${escHtml(u.id)}', this.value)" style="padding:5px 8px; font-size:0.8rem; width:100%; max-width:230px;">
+            <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end; flex:1 1 280px;">
+              <select onchange="adminChangeUserTier('${escHtml(u.id)}', this.value)" style="padding:5px 8px; font-size:0.8rem; width:100%; max-width:240px;">
                 <option value="basic" ${u.planTier === 'basic' ? 'selected' : ''}>Básico ($1/mes · $7/año)</option>
                 <option value="pro_byok" ${u.planTier === 'pro_byok' ? 'selected' : ''}>Pro — Tu API ($2/mes · $12/año)</option>
                 <option value="pro_managed" ${u.planTier === 'pro_managed' ? 'selected' : ''}>Pro Todo Incluido ($3/mes · $20/año)</option>
@@ -2560,13 +3110,49 @@ function renderAdminUsersTable() {
                 <button type="button" class="small" onclick="adminAdjustDays('${escHtml(u.id)}', 365)">+1 Año</button>
                 <button type="button" class="small secondary" onclick="adminAdjustDays('${escHtml(u.id)}', -30)">-1 Mes</button>
                 <button type="button" class="small secondary" onclick="adminAdjustDays('${escHtml(u.id)}', -365)">-1 Año</button>
+              </div>
+              <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+                <button type="button" class="small secondary" onclick="adminRemindUser('${escHtml(u.id)}')">Recordar pago</button>
+                <button type="button" class="small secondary" onclick="adminEditUserModal('${escHtml(u.id)}')">Editar</button>
                 <button type="button" class="small secondary" onclick="adminResetUserPin('${escHtml(u.id)}', '${escHtml(u.name)}')">Clave</button>
+                ${canManageAdmin ? `<button type="button" class="small secondary" onclick="adminToggleAdminRole('${escHtml(u.id)}')">${u.isAdmin ? 'Quitar Admin' : 'Hacer Admin'}</button>` : ''}
                 <button type="button" class="small secondary" onclick="adminToggleSuspend('${escHtml(u.id)}', '${escHtml(u.planStatus)}')">${u.planStatus === 'suspended' ? 'Reactivar' : 'Suspender'}</button>
+                ${canManageAdmin ? `<button type="button" class="small danger-outline" onclick="adminDeleteUserModal('${escHtml(u.id)}')">Eliminar</button>` : ''}
               </div>
             </div>
           </div>
         `;
       }).join('');
+}
+
+function renderAdminAuditList(events = []) {
+  const el = document.getElementById('adminAuditList');
+  if (!el) return;
+  el.innerHTML = events.length === 0
+    ? '<div class="subtitle">Sin eventos de seguridad registrados todavía.</div>'
+    : events.slice(0, 50).map(ev => `
+        <div class="adm-item-card">
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:2px;">
+              <span class="badge-pill">${escHtml(ev.type)}</span>
+              <span class="subtitle">${escHtml(formatDateTimeVE(ev.at) || ev.at)}</span>
+            </div>
+            <div style="font-size:0.85rem;">${escHtml(ev.detail)}</div>
+          </div>
+        </div>
+      `).join('');
+}
+
+async function refreshAdminSecurityLogs() {
+  return withBtnLock('admAuditRefresh', async () => {
+    try {
+      const res = await api('/api/admin/security-logs');
+      adminCache.securityLogs = res.events || [];
+      renderAdminAuditList(adminCache.securityLogs);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }, 'Cargando...');
 }
 
 async function loadAdminOverview() {
@@ -2578,7 +3164,8 @@ async function loadAdminOverview() {
     const users = data.users || [];
     const payments = data.payments || [];
     const accessRequests = data.accessRequests || [];
-    adminCache = { users, payments, accessRequests };
+    const securityLogs = data.securityLogs || [];
+    adminCache = { users, payments, accessRequests, securityLogs };
 
     const b = data.billingInfo || {};
     document.getElementById('admBillTelegram').value = b.telegramHandle ? `@${b.telegramHandle.replace(/^@+/, '')}` : '';
@@ -2596,12 +3183,35 @@ async function loadAdminOverview() {
 
     const activeCount = users.filter(u => u.license && u.license.active && u.planStatus === 'active').length;
     const trialCount = users.filter(u => u.license && u.license.active && u.planStatus === 'trial').length;
+    const expiringCount = users.filter(u => u.license && u.license.active && u.license.daysRemaining <= 5).length;
+    const basicCount = users.filter(u => u.planTier === 'basic').length;
+    const proCount = users.filter(u => u.planTier !== 'basic').length;
+    const curMonth = todayCaracasISO().slice(0, 7);
+    const monthRevenueUsd = payments
+      .filter(p => p.status === 'approved' && String(p.resolvedAt || p.createdAt || '').slice(0, 7) === curMonth)
+      .reduce((s, p) => s + (Number(p.amountUsd) || 0), 0);
 
     document.getElementById('adminKpis').innerHTML = `
-      <div class="card"><div class="kpi-label">Total Clientes</div><div class="kpi-val">${users.length}</div></div>
-      <div class="card"><div class="kpi-label">Activos Pagos</div><div class="kpi-val ok">${activeCount}</div></div>
-      <div class="card"><div class="kpi-label">En Prueba (7d)</div><div class="kpi-val warn">${trialCount}</div></div>
-      <div class="card"><div class="kpi-label">Solicitudes / Pagos Pend.</div><div class="kpi-val ${totalInbox ? 'warn' : ''}">${totalInbox}</div></div>
+      <div class="card">
+        <div class="kpi-label">Total Clientes</div>
+        <div class="kpi-val">${users.length}</div>
+        <div class="kpi-sub">${basicCount} Básico · ${proCount} Pro</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Activos Pagos</div>
+        <div class="kpi-val ok">${activeCount}</div>
+        <div class="kpi-sub">Prueba: ${trialCount} · Por vencer ≤5d: ${expiringCount}</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Pendientes</div>
+        <div class="kpi-val ${totalInbox ? 'warn' : ''}">${totalInbox}</div>
+        <div class="kpi-sub">${pendingReqs.length} acceso · ${pendingPayments.length} pagos</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Cobrado este mes</div>
+        <div class="kpi-val ok">$${fmtNum(monthRevenueUsd)}</div>
+        <div class="kpi-sub">Pagos aprobados (${curMonth})</div>
+      </div>
     `;
 
     document.getElementById('adminRequestsList').innerHTML = accessRequests.length === 0
@@ -2619,6 +3229,7 @@ async function loadAdminOverview() {
                 <div class="subtitle">
                   Plan: <strong>${escHtml(formatTierLabel(r.requestedTier))}</strong> (${cyc}) ·
                   ${r.reference ? `${escHtml(r.paymentMethod)}: <strong>${escHtml(r.reference)}</strong>` : 'Sin pago previo'}
+                  ${r.adminNote ? ` · Nota: ${escHtml(r.adminNote)}` : ''}
                 </div>
               </div>
               <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
@@ -2627,7 +3238,10 @@ async function loadAdminOverview() {
                   <button type="button" class="small" onclick="adminApproveAccess('${escHtml(r.id)}', 30)">+1 Mes</button>
                   <button type="button" class="small" onclick="adminApproveAccess('${escHtml(r.id)}', 365)">+1 Año</button>
                   <button type="button" class="small secondary" onclick="adminRejectAccess('${escHtml(r.id)}')">Rechazar</button>
-                ` : `<span class="subtitle">${r.approvedDays ? `Aprobado (${r.approvedDays}d)` : 'Resuelto'}</span>`}
+                ` : `
+                  <span class="subtitle">${r.approvedDays ? `Aprobado (${r.approvedDays}d)` : 'Resuelto'}</span>
+                  <button type="button" class="small danger-outline" onclick="adminDeleteAccessReq('${escHtml(r.id)}')">Eliminar</button>
+                `}
               </div>
             </div>
           `;
@@ -2655,12 +3269,16 @@ async function loadAdminOverview() {
                 <button type="button" class="small" onclick="adminApprovePayment('${escHtml(p.id)}', 30)">+1 Mes</button>
                 <button type="button" class="small" onclick="adminApprovePayment('${escHtml(p.id)}', 365)">+1 Año</button>
                 <button type="button" class="small secondary" onclick="adminRejectPayment('${escHtml(p.id)}')">Rechazar</button>
-              ` : '<span class="subtitle">Resuelto</span>'}
+              ` : `
+                <span class="subtitle">Resuelto</span>
+                <button type="button" class="small danger-outline" onclick="adminDeletePaymentReq('${escHtml(p.id)}')">Eliminar</button>
+              `}
             </div>
           </div>
         `).join('');
 
     renderAdminUsersTable();
+    renderAdminAuditList(securityLogs);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -2729,17 +3347,105 @@ async function adminAdjustDays(userId, deltaDays) {
   });
 }
 
-async function adminResetUserPin(userId, userName) {
-  const newPin = prompt(`Nueva clave para ${userName} (mín. 6 caracteres y 1 símbolo /*-+):`, '');
-  if (!newPin) return;
-  return withBtnLock(`admPin:${userId}`, async () => {
-    try {
-      await api('/api/admin/users/update', 'POST', { userId, newPin });
+function adminResetUserPin(userId, userName) {
+  openAppModal({
+    title: `Cambiar clave de ${userName}`,
+    subtitle: 'Mínimo 6 caracteres y 1 símbolo (por ejemplo: / * - + @ #).',
+    fields: [{ name: 'newPin', label: 'Nueva clave', type: 'text', placeholder: 'Ej. Cliente*26' }],
+    confirmLabel: 'Guardar clave',
+    onConfirm: async (vals) => {
+      if (!String(vals.newPin || '').trim()) {
+        throw new Error('Escribe la nueva clave.');
+      }
+      await api('/api/admin/users/update', 'POST', { userId, newPin: vals.newPin });
       showToast(`Clave actualizada para ${userName}.`, 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
     }
   });
+}
+
+function adminEditUserModal(userId) {
+  const u = (adminCache.users || []).find(item => item.id === userId);
+  if (!u) return;
+  openAppModal({
+    title: `Editar datos de ${u.name}`,
+    subtitle: 'Actualiza el nombre, teléfono o correo sin perder su historial.',
+    fields: [
+      { name: 'name', label: 'Nombre o negocio', value: u.name || '', placeholder: 'Nombre' },
+      { name: 'phone', label: 'Teléfono / WhatsApp', value: u.phone || '', placeholder: 'Ej. 04141234567' },
+      { name: 'email', label: 'Correo electrónico (opcional)', type: 'email', value: u.email || '', placeholder: 'cliente@gmail.com' }
+    ],
+    confirmLabel: 'Guardar cambios',
+    onConfirm: async (vals) => {
+      await api('/api/admin/users/update', 'POST', {
+        userId,
+        name: vals.name,
+        phone: vals.phone,
+        email: vals.email
+      });
+      showToast('Datos del cliente actualizados.', 'success');
+      await loadAdminOverview();
+    }
+  });
+}
+
+function adminToggleAdminRole(userId) {
+  const u = (adminCache.users || []).find(item => item.id === userId);
+  if (!u) return;
+  const nextRole = u.isAdmin ? 'user' : 'admin';
+  const needPin = Boolean(saasState.user);
+  openAppModal({
+    title: nextRole === 'admin' ? `Dar acceso Admin a ${u.name}` : `Quitar Admin a ${u.name}`,
+    subtitle: nextRole === 'admin'
+      ? 'Este usuario verá el Modo Administrador al iniciar sesión con su teléfono y clave.'
+      : 'Volverá a ser un usuario normal sin acceso al Panel Administrador.',
+    fields: needPin
+      ? [{ name: 'adminPin', label: 'Confirma tu ADMIN_PIN', type: 'password', placeholder: 'Ingresa ADMIN_PIN' }]
+      : [],
+    confirmLabel: nextRole === 'admin' ? 'Hacer Admin' : 'Quitar Admin',
+    confirmDanger: nextRole === 'user',
+    onConfirm: async (vals) => {
+      await api('/api/admin/users/update', 'POST', {
+        userId,
+        role: nextRole,
+        adminPin: vals.adminPin || ''
+      });
+      showToast(nextRole === 'admin' ? `${u.name} ahora es Administrador.` : `${u.name} ya es usuario estándar.`, 'success');
+      await loadAdminOverview();
+    }
+  });
+}
+
+function adminDeleteUserModal(userId) {
+  const u = (adminCache.users || []).find(item => item.id === userId);
+  if (!u) return;
+  openAppModal({
+    title: `Eliminar a ${u.name}`,
+    subtitle: 'Se borrarán esta cuenta y todos sus movimientos locales/en nube. Ideal para cuentas de prueba.',
+    confirmLabel: 'Eliminar definitivamente',
+    confirmDanger: true,
+    onConfirm: async () => {
+      await api('/api/admin/users/delete', 'POST', { userId });
+      showToast(`Cliente ${u.name} eliminado.`, 'success');
+      await loadAdminOverview();
+    }
+  });
+}
+
+function adminRemindUser(userId) {
+  const u = (adminCache.users || []).find(item => item.id === userId);
+  if (!u) return;
+  const lic = u.license || {};
+  const planTxt = formatTierLabel(u.planTier);
+  const msg = !lic.active
+    ? `Hola ${u.name} 👋 Tu acceso a Billetera $ / Bs (${planTxt}) venció el ${formatDateVE(u.expiresAt)}. ¿Deseas renovar por 1 mes o 1 año para reactivarlo?`
+    : `Hola ${u.name} 👋 Te recuerdo que tu ${planTxt} en Billetera $ / Bs vence pronto (${formatDateVE(u.expiresAt)}, quedan ${lic.daysRemaining || 0} días). Avísame si deseas renovarlo.`;
+  showAdminReplyBanner(u.phone, msg);
+  if (u.phone) {
+    const cleanPhone = String(u.phone).replace(/\D+/g, '');
+    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+  } else {
+    copyAdminReply();
+  }
 }
 
 async function adminToggleSuspend(userId, currentStatus) {
@@ -2762,7 +3468,7 @@ async function adminApproveAccess(requestId, days) {
       const u = res.user || {};
       const periodTxt = days >= 360 ? '1 año' : (days >= 28 ? '1 mes' : `${days} días gratis`);
       const appUrl = window.location.origin;
-      const reply = `✅ ¡Hola ${u.name}! Se confirmó tu acceso al Asistente Financiero ($ / Bs) por *${periodTxt}* (${formatTierLabel(u.planTier)}).\n\nYa puedes entrar con tu teléfono/correo (${u.phone || u.email}) y la clave que elegiste en:\n${appUrl}\n\nCódigo Telegram: /vincular ${u.linkCode}`;
+      const reply = `✅ ¡Hola ${u.name}! Se confirmó tu acceso a Billetera $ / Bs por *${periodTxt}* (${formatTierLabel(u.planTier)}).\n\nYa puedes entrar con tu teléfono/correo (${u.phone || u.email}) y la clave que elegiste en:\n${appUrl}\n\nCódigo Telegram: /vincular ${u.linkCode}`;
       showAdminReplyBanner(u.phone, reply);
       showToast(`Solicitud aprobada por ${periodTxt}.`, 'success');
       await loadAdminOverview();
@@ -2772,16 +3478,31 @@ async function adminApproveAccess(requestId, days) {
   }, 'Aprobando...');
 }
 
-async function adminRejectAccess(requestId) {
-  const note = prompt('Motivo de rechazo (opcional):', '');
-  if (note === null) return;
-  return withBtnLock(`admReqRej:${requestId}`, async () => {
-    try {
-      await api('/api/admin/requests/reject', 'POST', { requestId, adminNote: note });
+function adminRejectAccess(requestId) {
+  openAppModal({
+    title: 'Rechazar solicitud de acceso',
+    subtitle: 'Opcionalmente escribe el motivo del rechazo.',
+    fields: [{ name: 'note', label: 'Motivo (opcional)', placeholder: 'Ej. Falta referencia de pago' }],
+    confirmLabel: 'Rechazar solicitud',
+    confirmDanger: true,
+    onConfirm: async (vals) => {
+      await api('/api/admin/requests/reject', 'POST', { requestId, adminNote: vals.note || '' });
       showToast('Solicitud rechazada.', 'success');
       await loadAdminOverview();
-    } catch (err) {
-      showToast(err.message, 'error');
+    }
+  });
+}
+
+function adminDeleteAccessReq(requestId) {
+  openAppModal({
+    title: 'Eliminar registro de solicitud',
+    subtitle: 'Quitará esta solicitud resuelta de la bandeja.',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      await api('/api/admin/requests/delete', 'POST', { requestId });
+      showToast('Solicitud eliminada.', 'success');
+      await loadAdminOverview();
     }
   });
 }
@@ -2802,16 +3523,31 @@ async function adminApprovePayment(requestId, days = 365) {
   }, 'Aprobando...');
 }
 
-async function adminRejectPayment(requestId) {
-  const note = prompt('Motivo de rechazo (opcional):', '');
-  if (note === null) return;
-  return withBtnLock(`admRej:${requestId}`, async () => {
-    try {
-      await api('/api/admin/payments/reject', 'POST', { requestId, adminNote: note });
+function adminRejectPayment(requestId) {
+  openAppModal({
+    title: 'Rechazar pago reportado',
+    subtitle: 'Indica el motivo si deseas que quede registrado.',
+    fields: [{ name: 'note', label: 'Motivo (opcional)', placeholder: 'Ej. Referencia no coincide' }],
+    confirmLabel: 'Rechazar pago',
+    confirmDanger: true,
+    onConfirm: async (vals) => {
+      await api('/api/admin/payments/reject', 'POST', { requestId, adminNote: vals.note || '' });
       showToast('Pago rechazado.', 'success');
       await loadAdminOverview();
-    } catch (err) {
-      showToast(err.message, 'error');
+    }
+  });
+}
+
+function adminDeletePaymentReq(requestId) {
+  openAppModal({
+    title: 'Eliminar registro de pago',
+    subtitle: 'Solo borra el registro de la bandeja (no altera el saldo del cliente).',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      await api('/api/admin/payments/delete', 'POST', { requestId });
+      showToast('Registro de pago eliminado.', 'success');
+      await loadAdminOverview();
     }
   });
 }
@@ -2820,11 +3556,40 @@ async function boot() {
   applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'light');
   applyAccentColor(localStorage.getItem(ACCENT_STORAGE_KEY) || 'emerald');
   initDefaultDates();
+
+  const splashText = document.getElementById('appBootSplashText');
+  const wakeHintTimer = setTimeout(() => {
+    if (splashText) splashText.textContent = 'Despertando servidor, un momento por favor...';
+  }, 3500);
+
+  const tryOfflineBootFallback = () => {
+    const snap = loadOfflineSnapshot();
+    if (!snap || !snap.data) return false;
+    if (snap.saasMode) {
+      saasState.saasMode = true;
+      if (snap.user) saasState.user = snap.user;
+    }
+    hideBootSplash();
+    document.getElementById('saasAuthOverlay').style.display = 'none';
+    document.getElementById('adminPanel').style.display = 'none';
+    document.getElementById('mainAppContainer').style.display = 'flex';
+    render(snap.data, { offlinePreview: true, savedAt: snap.savedAt });
+    openAppView('home');
+    return true;
+  };
+
   try {
     const headers = {};
     const tok = getStoredToken();
     if (tok) headers['Authorization'] = `Bearer ${tok}`;
-    const authRes = await fetchWithWakeRetry('/api/auth/status', { headers }, true);
+    const bootCtrl = new AbortController();
+    const bootTimer = setTimeout(() => bootCtrl.abort(), 18000);
+    let authRes;
+    try {
+      authRes = await fetchWithWakeRetry('/api/auth/status', { headers, signal: bootCtrl.signal }, true);
+    } finally {
+      clearTimeout(bootTimer);
+    }
     const authData = await authRes.json();
 
     if (authData.saasMode) {
@@ -2837,6 +3602,7 @@ async function boot() {
       saasState.isAdmin = Boolean(authData.isAdmin);
 
       if (saasState.isAdmin && !saasState.user) {
+        clearTimeout(wakeHintTimer);
         hideBootSplash();
         document.getElementById('mainAppContainer').style.display = 'none';
         document.getElementById('saasAuthOverlay').style.display = 'none';
@@ -2846,10 +3612,12 @@ async function boot() {
       }
 
       if (!authData.authenticated) {
+        clearTimeout(wakeHintTimer);
         showSaasAuthOverlay();
         return;
       }
 
+      clearTimeout(wakeHintTimer);
       hideBootSplash();
       document.getElementById('saasAuthOverlay').style.display = 'none';
       document.getElementById('adminPanel').style.display = 'none';
@@ -2857,26 +3625,44 @@ async function boot() {
       const stateData = await api('/api/state');
       render(stateData);
       openAppView('home');
+      syncOfflineQueue();
       return;
     }
 
     if (authData.pinRequired) {
       document.getElementById('lockBtn').style.display = 'inline-flex';
     }
-  } catch (_) {}
+  } catch (bootErr) {
+    clearTimeout(wakeHintTimer);
+    if (tryOfflineBootFallback()) {
+      renderOfflineQueueBanner();
+      return;
+    }
+  }
 
   api('/api/state').then(d => {
+    clearTimeout(wakeHintTimer);
     hideBootSplash();
     document.getElementById('mainAppContainer').style.display = 'flex';
     render(d);
     openAppView('home');
+    syncOfflineQueue();
   }).catch(err => {
+    clearTimeout(wakeHintTimer);
+    if (!String(err.message).includes('PIN') && !String(err.message).includes('Sesión') && tryOfflineBootFallback()) {
+      renderOfflineQueueBanner();
+      return;
+    }
     hideBootSplash();
     if (!String(err.message).includes('PIN') && !String(err.message).includes('Sesión')) {
       showToast(err.message, 'error');
     }
   });
 }
+
+window.addEventListener('online', () => {
+  syncOfflineQueue();
+});
 
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {

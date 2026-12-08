@@ -57,7 +57,7 @@ async function run() {
   try {
     const htmlRes = await invoke(handler, 'GET', '/');
     assert.strictEqual(htmlRes.status, 200);
-    assert.ok(htmlRes.raw.includes('Asistente Financiero Personal'));
+    assert.ok(htmlRes.raw.includes('Billetera $ / Bs'));
     assert.ok(htmlRes.raw.includes('/styles.css'));
     assert.ok(htmlRes.raw.includes('/app.js'));
     assert.ok(htmlRes.raw.includes('Gráficos (Semana, Mes y Categorías)'));

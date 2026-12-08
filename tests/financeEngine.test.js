@@ -692,4 +692,44 @@ test('Comisión Pago Móvil (norma BCV 0,30%, mín. 14 Bs), categoría Comisione
   assert.strictEqual(engine.calculatePagoMovilFee(state, { amountBs: 10000, accountId: 'bdv_bs', isSameBank: false }), 30);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/19).`);
+test('Traspasos y cambio $ <-> Bs entre cuentas no ensucian gráficos y se revierten completos', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 100 });
+
+  // 1) Cambio de $25 de Efectivo $ -> BDV Bs a tasa BCV (100 Bs/$ -> +2500 Bs)
+  state = engine.transferBetweenAccounts(state, {
+    fromAccountId: 'efectivo_usd',
+    toAccountId: 'bdv_bs',
+    amount: 25,
+    inputCurrency: 'USD',
+    description: 'Venta efectivo',
+    date: '2026-12-08'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 75);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 2500);
+
+  // Gráficos NO deben contar traspasos como gasto ni como ingreso
+  const charts = engine.getDashboardCharts(state, '2026-12-08');
+  assert.strictEqual(charts.totalMonthExpenseUsd, 0);
+  assert.strictEqual(charts.weeklyTotalIncomeUsd, 0);
+
+  // 2) Anular una mitad del traspaso revierte ambas cuentas atómicamente
+  const transferTx = state.transactions.find(t => t.type === 'transfer_out');
+  state = engine.deleteTransaction(state, transferTx.id);
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 100);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 0);
+  assert.strictEqual(state.transactions.filter(t => t.type === 'transfer_out' || t.type === 'transfer_in').length, 0);
+
+  // 3) Traspaso con tasa manual (ej. 120 Bs/$)
+  state = engine.transferBetweenAccounts(state, {
+    fromAccountId: 'efectivo_usd',
+    toAccountId: 'bdv_bs',
+    amount: 10,
+    inputCurrency: 'USD',
+    customRate: 120
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 90);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 1200);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/20).`);

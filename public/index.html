@@ -3,16 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Asistente Financiero ($ / Bs)</title>
+  <title>Billetera $ / Bs</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="theme-color" id="metaThemeColor" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Finanzas" />
-  <link rel="apple-touch-icon" href="/icon-192.png" />
-  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="apple-mobile-web-app-title" content="Billetera" />
+  <link rel="apple-touch-icon" href="/icon-192.png?v=2" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=2" />
   <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
-  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=cabinet-grotesk@700,800&display=swap" />
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=cabinet-grotesk@700,800&display=swap" media="print" onload="this.media='all'" />
+  <noscript><link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=cabinet-grotesk@700,800&display=swap" /></noscript>
   <script>
     (function () {
       var saved = localStorage.getItem('fin_theme') || 'light';
@@ -31,18 +32,20 @@
   <!-- Splash neutro inicial mientras se verifica sesión/PIN (evita mostrar UI interna antes de validar) -->
   <div id="appBootSplash" class="pin-overlay" style="display:flex; z-index:1100;">
     <div class="pin-card" style="max-width:340px; text-align:center; padding:26px 20px;">
-      <h2 style="margin:0 0 8px 0; font-size:1.2rem;">Asistente Financiero ($ / Bs)</h2>
-      <div class="subtitle" id="appBootSplashText">Verificando sesión...</div>
+      <img src="/icon-192.png?v=2" alt="Logo Billetera $ / Bs" class="app-brand-logo-lg" />
+      <h2 style="margin:0 0 8px 0; font-size:1.25rem;">Billetera $ / Bs</h2>
+      <div class="subtitle" id="appBootSplashText">Abriendo tus cuentas...</div>
     </div>
   </div>
 
   <!-- Login / Registro / Solicitud de Acceso / Emergencia #admin -->
   <div id="saasAuthOverlay" class="pin-overlay">
     <div class="pin-card" style="max-width:460px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-        <h2 style="margin:0; font-size:1.28rem;" id="saasAuthTitle">Asistente Financiero ($ / Bs)</h2>
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px;">
+        <img src="/icon-192.png?v=2" alt="Logo Billetera $ / Bs" class="app-brand-logo" />
+        <h2 style="margin:0; font-size:1.28rem;" id="saasAuthTitle">Billetera $ / Bs</h2>
       </div>
-      <p class="subtitle" style="margin:0 0 14px 0;" id="saasAuthSubtitle">Control personal bimoneda, cuentas reales, créditos, metas y bot de Telegram privado.</p>
+      <p class="subtitle" style="margin:0 0 14px 0;" id="saasAuthSubtitle">Tus cuentas en dólares y bolívares, tasas BCV y metas en un solo lugar.</p>
       <div class="subtabs" id="saasPublicAuthTabs" style="grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom:14px;">
         <button type="button" class="subtab-btn active" id="authTabLoginBtn" onclick="showAuthMode('login', this)">Ingresar</button>
         <button type="button" class="subtab-btn" id="authTabRegBtn" onclick="showAuthMode('register', this)">Solicitar Acceso</button>
@@ -208,6 +211,7 @@
       <button type="button" class="subtab-btn" id="admTabBtnUsers" onclick="showAdminTab('users', this)">Clientes</button>
       <button type="button" class="subtab-btn" id="admTabBtnCreate" onclick="showAdminTab('create', this)">Crear Cliente</button>
       <button type="button" class="subtab-btn" id="admTabBtnBilling" onclick="showAdminTab('billing', this)">Datos de Cobro</button>
+      <button type="button" class="subtab-btn" id="admTabBtnAudit" onclick="showAdminTab('audit', this)">Auditoría</button>
     </div>
 
     <div id="admReplyBanner" class="card" style="display:none; margin-bottom:14px; background:var(--accent-soft); border-color:var(--accent);">
@@ -239,8 +243,9 @@
       <div class="card">
         <div class="tx-toolbar">
           <h3 style="margin:0;">Clientes Registrados</h3>
-          <input id="admUserSearch" type="text" placeholder="Buscar nombre o teléfono..." oninput="renderAdminUsersTable()" style="width:210px;" />
+          <input id="admUserSearch" type="text" placeholder="Buscar nombre, tel. o correo..." oninput="renderAdminUsersTable()" style="width:220px;" />
         </div>
+        <div id="admUserFilterPills" class="filter-chips"></div>
         <div class="table-wrap" id="adminUsersTable"><div class="subtitle">Cargando...</div></div>
       </div>
     </div>
@@ -324,13 +329,27 @@
         </div>
       </div>
     </div>
+
+    <!-- Subtab Auditoría y Eventos de Seguridad -->
+    <div id="adm-tab-audit" class="adm-pane" style="display:none;">
+      <div class="card">
+        <div class="tx-toolbar">
+          <div>
+            <h3 style="margin:0;">Auditoría y Eventos de Seguridad</h3>
+            <div class="subtitle">Últimos accesos admin, aprobaciones, cambios de rol y bloqueos de clave.</div>
+          </div>
+          <button type="button" class="small secondary" onclick="refreshAdminSecurityLogs()">Actualizar</button>
+        </div>
+        <div class="table-wrap" id="adminAuditList"><div class="subtitle">Cargando...</div></div>
+      </div>
+    </div>
   </div>
 
   <!-- Overlay PIN modo local -->
   <div id="pinOverlay" class="pin-overlay">
     <div class="pin-card">
-      <h2 style="margin-top:0; font-size:1.2rem; display:flex; align-items:center; gap:8px;">
-        <svg class="icon-svg" style="width:18px;height:18px;color:var(--accent);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      <h2 style="margin-top:0; font-size:1.2rem; display:flex; align-items:center; gap:10px;">
+        <img src="/icon-192.png?v=2" alt="Logo Billetera $ / Bs" class="app-brand-logo" style="width:36px;height:36px;border-radius:10px;" />
         <span>Acceso protegido</span>
       </h2>
       <p class="subtitle" style="margin-bottom:14px;">Ingresa tu clave del Dashboard para ver tus cuentas y movimientos.</p>
@@ -408,8 +427,8 @@
 
     <aside id="sideDrawer" class="side-drawer" aria-label="Menú principal">
       <div class="drawer-profile">
-        <div class="drawer-avatar" id="drawerAvatar">AF</div>
-        <div class="drawer-user-name" id="saasUserName">Asistente Financiero</div>
+        <div class="drawer-avatar" id="drawerAvatar">B$</div>
+        <div class="drawer-user-name" id="saasUserName">Billetera $ / Bs</div>
         <div class="drawer-user-meta">
           <span id="saasUserPlanBadge">Modo Personal</span>
           <span id="saasUserLicenseText"></span>
@@ -424,19 +443,19 @@
         </button>
         <button type="button" class="nav-item" data-view="operate" onclick="openAppView('operate', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>Registrar / Mover $</span>
+          <span>Movimientos rápidos</span>
         </button>
         <button type="button" class="nav-item" data-view="accounts" onclick="openAppView('accounts', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-          <span>Cuentas Reales</span>
+          <span>Cuentas y Saldos</span>
         </button>
         <button type="button" class="nav-item" data-view="charts" onclick="openAppView('charts', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-          <span>Gráficos y Proyección</span>
+          <span>Gráficos y Metas</span>
         </button>
         <button type="button" class="nav-item" data-view="tables" onclick="openAppView('tables', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
-          <span>Pendientes y Movimientos</span>
+          <span>Historial y Cuotas</span>
         </button>
         <button type="button" class="nav-item" id="navBotBtn" data-view="bot" onclick="openAppView('bot', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -476,7 +495,7 @@
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
           <div class="topbar-title-wrap">
-            <div class="topbar-title" id="activeViewTitle">Asistente Financiero Personal ($ / Bs)</div>
+            <div class="topbar-title" id="activeViewTitle">Billetera $ / Bs</div>
             <div class="topbar-sub">
               <span id="headerBizName">Emprendimiento</span> · <span id="todayDisplay">Hoy: --</span>
             </div>
@@ -484,63 +503,78 @@
         </div>
         <div class="topbar-right">
           <button type="button" class="rate-pill" id="topBcvPill" onclick="openRateModal()">BCV: --</button>
-          <button type="button" class="small" onclick="openQuickExpense()" title="Registrar gasto rápido">+ Gasto</button>
+          <button type="button" class="small" id="topExpenseBtn" onclick="openQuickExpense()" title="Registrar gasto rápido">+ Gasto</button>
         </div>
       </div>
 
       <div id="toast" class="toast"></div>
 
       <main class="container">
+        <div id="offlineBanner" class="toast error" style="position:static; display:none; max-width:none; margin-bottom:14px;"></div>
+        <div id="offlineQueueBanner" class="card" style="display:none; margin-bottom:14px; border-color:var(--amber);"></div>
         <div id="saasExpiredBanner" class="toast error" style="position:static; display:none; max-width:none; margin-bottom:14px;"></div>
-
-        <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:14px; padding:13px 15px; border-color:var(--accent-border);">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-            <strong id="saasQuickStartTitle" style="font-size:0.92rem;">Primeros pasos rápidos</strong>
-            <button type="button" class="small secondary" onclick="dismissQuickStart()">Ocultar</button>
-          </div>
-          <div id="saasQuickStartProgress" class="progress-bar" style="margin-top:0; margin-bottom:10px; display:none;">
-            <div id="saasQuickStartProgressFill" class="progress-fill" style="width:0%;"></div>
-          </div>
-          <div id="saasQuickStartSteps"></div>
-        </div>
 
         <!-- MÓDULO 1: INICIO -->
         <section id="view-home" class="app-view">
-          <div style="display:flex; justify-content:flex-end; align-items:center; margin-bottom:10px; gap:8px;">
-            <button type="button" class="small secondary" id="btnReorderHome" onclick="toggleReorderMode('home', this)">Ordenar tarjetas ⇅</button>
+          <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:12px; padding:12px 14px; border-color:var(--accent-border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <strong id="saasQuickStartTitle" style="font-size:0.9rem;">Primeros pasos rápidos</strong>
+              <button type="button" class="small secondary" onclick="dismissQuickStart()">Ocultar</button>
+            </div>
+            <div id="saasQuickStartProgress" class="progress-bar" style="margin-top:0; margin-bottom:10px; display:none;">
+              <div id="saasQuickStartProgressFill" class="progress-fill" style="width:0%;"></div>
+            </div>
+            <div id="saasQuickStartSteps"></div>
           </div>
 
           <div id="homeCardsContainer" class="stack-flow">
-            <div class="card" data-card-id="home_kpis">
-              <div class="card-order-head">
-                <h3 style="margin:0;">Balance Principal</h3>
-                <div class="order-arrows">
-                  <button type="button" onclick="moveOrderItem('home','home_kpis',-1)" title="Subir">↑</button>
-                  <button type="button" onclick="moveOrderItem('home','home_kpis',1)" title="Bajar">↓</button>
+            <div class="home-kpis-wrap" data-card-id="home_kpis">
+              <div class="wallet-hero-card">
+                <div class="card-order-head" style="margin-bottom:4px;">
+                  <div class="wallet-hero-top">
+                    <span class="wallet-hero-label">Disponible Libre Real</span>
+                    <span class="wallet-hero-badge">Billetera $ / Bs</span>
+                  </div>
+                  <div class="order-arrows">
+                    <button type="button" onclick="moveOrderItem('home','home_kpis',-1)" title="Subir">↑</button>
+                    <button type="button" onclick="moveOrderItem('home','home_kpis',1)" title="Bajar">↓</button>
+                  </div>
+                </div>
+                <div id="kpiRealFree" class="kpi-val hero-balance ok">$0.00</div>
+                <div class="wallet-hero-sub">Ya descontando Cashea, apartados y metas</div>
+                <div class="wallet-hero-actions">
+                  <button type="button" class="hero-btn hero-btn-primary" onclick="openQuickExpense()">
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>Gasto</span>
+                  </button>
+                  <button type="button" class="hero-btn" onclick="openOperateSubtab('income')">
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>Ingreso</span>
+                  </button>
+                  <button type="button" class="hero-btn" onclick="openOperateSubtab('transfer')">
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                    <span>Cambiar / Pasar</span>
+                  </button>
                 </div>
               </div>
-              <section class="kpis" style="margin-bottom:0;">
-                <div class="card" style="background:var(--surface-sub);">
-                  <div class="kpi-label">Disponible Libre Real</div>
-                  <div id="kpiRealFree" class="kpi-val">$0.00</div>
-                  <div class="kpi-sub">Ya descontando Cashea, Apartado y Metas</div>
-                </div>
-                <div class="card" style="background:var(--surface-sub);">
-                  <div class="kpi-label">Total Líquido en Cuentas</div>
+
+              <section class="kpi-mini-grid">
+                <div class="kpi-mini-card">
+                  <div class="kpi-label">Total Líquido</div>
                   <div id="kpiLiquid" class="kpi-val">$0.00</div>
                   <div id="kpiLiquidSub" class="kpi-sub">$0.00 efectivo · 0.00 Bs</div>
                 </div>
-                <div class="card" id="kpiCasheaCard" style="background:var(--surface-sub);">
+                <div class="kpi-mini-card" id="kpiCasheaCard">
                   <div class="kpi-label" id="kpiCreditsLabel">Deuda Créditos / Cashea</div>
                   <div id="kpiCashea" class="kpi-val warn">$0.00</div>
                   <div id="kpiCasheaSub" class="kpi-sub">0 cuotas activas</div>
                 </div>
-                <div class="card" style="background:var(--surface-sub);">
+                <div class="kpi-mini-card">
                   <div class="kpi-label" id="kpiCommittedLabel">Planificados + Metas</div>
                   <div id="kpiCommitted" class="kpi-val">$0.00</div>
                   <div id="kpiCommittedSub" class="kpi-sub">Reservado fuera de gastos libres</div>
                 </div>
-                <div class="card" id="kpiBizCard" style="background:var(--surface-sub);">
+                <div class="kpi-mini-card" id="kpiBizCard">
                   <div class="kpi-label" id="kpiBizLabel">Por Cobrar &amp; Emprendimiento</div>
                   <div id="kpiReceivables" class="kpi-val">$0.00</div>
                   <div id="kpiChpaSub" class="kpi-sub">Capital: $0.00 · Stock: 0</div>
@@ -564,34 +598,55 @@
 
             <div class="card" data-card-id="home_quick">
               <div class="card-order-head">
-                <h3 style="margin:0;">Acciones Rápidas</h3>
+                <h3 style="margin:0;">Atajos</h3>
                 <div class="order-arrows">
                   <button type="button" onclick="moveOrderItem('home','home_quick',-1)" title="Subir">↑</button>
                   <button type="button" onclick="moveOrderItem('home','home_quick',1)" title="Bajar">↓</button>
                 </div>
               </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button type="button" onclick="openQuickExpense()">Registrar Gasto</button>
-                <button type="button" class="secondary" onclick="openOperateSubtab('income')">Registrar Ingreso</button>
-                <button type="button" class="secondary" onclick="openAppView('tables')">Ver Movimientos y Cuotas</button>
-                <button type="button" class="secondary" onclick="openAppView('charts')">Ver Gráficos</button>
+              <div class="quick-links-grid">
+                <button type="button" class="secondary" onclick="openAppView('tables')">Movimientos y Cuotas</button>
+                <button type="button" class="secondary" onclick="openAppView('charts')">Gráficos y Metas</button>
+                <button type="button" class="secondary" onclick="openOperateSubtab('cashea')">Pagar Cuota / Crédito</button>
+                <button type="button" class="secondary" onclick="openAppView('config')">Configurar Cuentas</button>
               </div>
             </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:10px;">
+            <button type="button" class="small secondary" id="btnReorderHome" onclick="toggleReorderMode('home', this)">Ordenar tarjetas</button>
           </div>
         </section>
 
         <!-- MÓDULO 2: REGISTRAR / MOVER $ -->
         <section id="view-operate" class="app-view" style="display:none;">
+          <div class="operate-balance-bar">
+            <button type="button" class="operate-back-btn" onclick="openAppView('home')">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg>
+              <span>Inicio</span>
+            </button>
+            <div class="operate-balance-info">
+              <span>Disponible Libre:</span>
+              <strong id="operateBalanceVal">$0.00</strong>
+            </div>
+          </div>
           <div class="card">
-            <div class="tabs">
-              <button class="tab-btn active" onclick="showTab('expense', this)">Gasto</button>
-              <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
-              <button class="tab-btn" id="tabBtnCredits" onclick="showTab('cashea', this)">Créditos / Cashea</button>
-              <button class="tab-btn" onclick="showTab('planned', this)">Pendiente</button>
-              <button class="tab-btn" id="tabBtnBusiness" onclick="showTab('chpa', this)">Emprendimiento</button>
-              <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
-              <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
-              <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
+            <div class="operate-nav">
+              <div class="operate-primary-row">
+                <div class="operate-primary-tabs">
+                  <button class="tab-btn active" onclick="showTab('expense', this)">Gasto</button>
+                  <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
+                  <button class="tab-btn" id="tabBtnTransfer" onclick="showTab('transfer', this)">Cambiar</button>
+                </div>
+                <button type="button" class="small secondary operate-more-btn" id="btnToggleMoreOperate" onclick="toggleOperateMoreTabs()">Más ▾</button>
+              </div>
+              <div class="operate-secondary-tabs" id="operateSecondaryTabs" style="display:none;">
+                <button class="tab-btn" id="tabBtnCredits" onclick="showTab('cashea', this)">Créditos / Cashea</button>
+                <button class="tab-btn" onclick="showTab('planned', this)">Planificados</button>
+                <button class="tab-btn" id="tabBtnBusiness" onclick="showTab('chpa', this)">Emprendimiento</button>
+                <button class="tab-btn" onclick="showTab('loans', this)">Préstamos</button>
+                <button class="tab-btn" onclick="showTab('goals', this)">Metas</button>
+                <button class="tab-btn" onclick="showTab('fixed', this)">Fijos / Mes</button>
+              </div>
             </div>
 
             <div id="tab-expense" class="tab-pane">
@@ -693,6 +748,57 @@
               </div>
             </div>
 
+            <div id="tab-transfer" class="tab-pane" style="display:none;">
+              <div class="subtitle" style="margin-bottom:10px;">
+                Mueve dinero entre tus cuentas propias (o cambia $ ↔ Bs) sin alterar tus gastos ni ingresos del mes.
+              </div>
+              <div class="form-grid">
+                <div>
+                  <label>Cuenta de origen (sale)</label>
+                  <select id="trfFromAccount" onchange="updateTransferPreview()"></select>
+                </div>
+                <div>
+                  <label>Cuenta destino (entra)</label>
+                  <select id="trfToAccount" onchange="updateTransferPreview()"></select>
+                </div>
+                <div>
+                  <label>Moneda del monto</label>
+                  <select id="trfCurrency" onchange="updateTransferPreview()">
+                    <option value="USD">Dólares ($)</option>
+                    <option value="Bs">Bolívares (Bs)</option>
+                  </select>
+                </div>
+                <div>
+                  <label>Monto a mover</label>
+                  <input id="trfAmount" type="text" inputmode="decimal" placeholder="Ej. 20 o 10.000" oninput="updateTransferPreview()" />
+                </div>
+                <div id="trfRateTypeWrap">
+                  <label>Tasa para cambio ($ ↔ Bs)</label>
+                  <select id="trfRateType" onchange="updateTransferPreview()">
+                    <option value="bcv">BCV (oficial)</option>
+                    <option value="parallel">Paralela</option>
+                    <option value="custom">Tasa acordada manual</option>
+                  </select>
+                </div>
+                <div id="trfCustomRateWrap" style="display:none;">
+                  <label>Tasa personalizada (Bs/$)</label>
+                  <input id="trfCustomRate" type="text" inputmode="decimal" placeholder="Ej. 115" oninput="updateTransferPreview()" />
+                </div>
+                <div>
+                  <label>Fecha</label>
+                  <input id="trfDate" type="date" />
+                </div>
+                <div>
+                  <label>Nota (opcional)</label>
+                  <input id="trfDesc" type="text" placeholder="Ej. Cambio Binance a BDV" />
+                </div>
+                <div class="full" id="trfPreview" style="font-size:0.81rem; color:var(--muted);"></div>
+                <div class="full">
+                  <button onclick="submitTransfer()">Realizar Traspaso / Cambio</button>
+                </div>
+              </div>
+            </div>
+
             <div id="tab-cashea" class="tab-pane" style="display:none;">
               <div class="subtitle" style="margin-bottom:10px;">
                 Control de cuotas: la app no debita dinero en Cashea, Krece o bancos automáticamente.
@@ -790,16 +896,9 @@
                   <label>Descripción insumo / compra</label>
                   <input id="chpaDesc" type="text" placeholder="Ej. Compra de mercancía / insumos" />
                 </div>
-                <div class="full">
+                <div class="full" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
                   <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Capital en Emprendimiento</button>
-                </div>
-                <div class="full" style="border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
-                  <label>Personalizar nombre de tu negocio (opcional)</label>
-                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                    <input id="bizNameInput" type="text" placeholder="Ej. Cachapa, Tienda, Barbería" style="flex:1 1 150px;" />
-                    <input id="bizUnitInput" type="text" placeholder="Unidad (ej. potes, piezas)" style="flex:1 1 130px;" />
-                    <button type="button" class="secondary" onclick="saveBusinessConfig()">Guardar nombre</button>
-                  </div>
+                  <button type="button" class="small secondary" onclick="openBusinessConfigModal()">⚙ Personalizar negocio</button>
                 </div>
               </div>
             </div>
@@ -932,7 +1031,7 @@
                 <h3 style="margin:0;">Gráficos (Semana, Mes y Categorías)</h3>
                 <span id="chartsMonthLabel" class="subtitle"></span>
               </div>
-              <button type="button" class="small secondary" id="btnReorderCharts" onclick="toggleReorderMode('charts', this)">Ordenar gráficas ⇅</button>
+              <button type="button" class="small secondary" id="btnReorderCharts" onclick="toggleReorderMode('charts', this)">Ordenar gráficas</button>
             </div>
             <div id="chartsGridContainer" class="charts-grid">
               <div class="chart-box" data-card-id="chart_weekly">
@@ -981,10 +1080,6 @@
 
         <!-- MÓDULO 5: PENDIENTES Y MOVIMIENTOS (Con tablas reordenables ↑/↓) -->
         <section id="view-tables" class="app-view" style="display:none;">
-          <div style="display:flex; justify-content:flex-end; align-items:center; margin-bottom:10px; gap:8px;">
-            <button type="button" class="small secondary" id="btnReorderTables" onclick="toggleReorderMode('tables', this)">Ordenar tablas ⇅</button>
-          </div>
-
           <div id="tablesCardsContainer" class="stack-flow">
             <div class="card" id="creditsListSection" data-card-id="tbl_cashea">
               <div class="card-order-head">
@@ -1033,6 +1128,7 @@
                     <option value="all">Todos</option>
                     <option value="income">Ingresos</option>
                     <option value="expense">Gastos</option>
+                    <option value="transfer">Traspasos / Cambios</option>
                     <option value="chpa" id="txFilterBizOpt">Emprendimiento</option>
                     <option value="loan">Préstamos</option>
                   </select>
@@ -1041,6 +1137,9 @@
               </div>
               <div class="table-wrap" id="txTable"></div>
             </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:10px;">
+            <button type="button" class="small secondary" id="btnReorderTables" onclick="toggleReorderMode('tables', this)">Ordenar tablas</button>
           </div>
         </section>
 
@@ -1142,7 +1241,7 @@
           </div>
 
           <div class="card">
-            <h3>Consola Rápida del Asistente</h3>
+            <h3>Comandos y Check-in rápido</h3>
             <div class="bot-box" id="botReply">Pregunta directo ("cuanto tengo", "cashea") o usa comandos (/ayuda, /gasto 500bs bdv jugo).</div>
             <div class="bot-actions">
               <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" onkeydown="if(event.key==='Enter'){event.preventDefault();sendBotCmd();}" />
@@ -1242,13 +1341,29 @@
                 </label>
               </div>
               <hr class="section-divider" />
-              <div class="form-grid">
+              <div class="form-grid" style="margin-bottom:12px;">
                 <div>
                   <label>Nombre del módulo de créditos</label>
                   <input id="cfgCreditLabel" type="text" placeholder="Créditos / Cashea" />
                 </div>
                 <div style="display:flex; align-items:flex-end;">
                   <button type="button" class="secondary" style="width:100%;" onclick="cfgSaveModules()">Guardar nombre</button>
+                </div>
+              </div>
+              <div class="card-subblock">
+                <div style="font-size:0.9rem; font-weight:700; margin-bottom:8px;">Nombre de tu Emprendimiento / Negocio</div>
+                <div class="form-grid">
+                  <div>
+                    <label>Nombre (ej. Tienda, Cachapa)</label>
+                    <input id="bizNameInput" type="text" placeholder="Emprendimiento" />
+                  </div>
+                  <div>
+                    <label>Unidad (ej. potes, piezas)</label>
+                    <input id="bizUnitInput" type="text" placeholder="unidades" />
+                  </div>
+                  <div class="full">
+                    <button type="button" class="secondary" onclick="saveBusinessConfig()">Guardar nombre de negocio</button>
+                  </div>
                 </div>
               </div>
               <hr class="section-divider" />
@@ -1381,6 +1496,47 @@
           </div>
         </div>
       </main>
+      <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Navegación rápida">
+        <button type="button" class="mbn-item active" data-view="home" onclick="openAppView('home')">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          <span>Inicio</span>
+        </button>
+        <button type="button" class="mbn-item" data-view="accounts" onclick="openAppView('accounts')">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          <span>Cuentas</span>
+        </button>
+        <button type="button" class="mbn-item mbn-cta" data-view="operate" onclick="openQuickExpense()" aria-label="Registrar gasto o movimiento">
+          <span class="mbn-cta-circle">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </span>
+          <span>Registrar</span>
+        </button>
+        <button type="button" class="mbn-item" data-view="tables" onclick="openAppView('tables')">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+          <span>Historial</span>
+        </button>
+        <button type="button" class="mbn-item" onclick="toggleSideDrawer(true)">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+          <span>Más</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Modal reutilizable para formularios y confirmaciones (reemplaza prompt/confirm nativos) -->
+  <div id="appModal" class="pin-overlay" onclick="if(event.target===this) closeAppModal()">
+    <div class="pin-card" style="max-width:440px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <h2 id="appModalTitle" style="margin:0; font-size:1.12rem;">Confirmar</h2>
+        <button type="button" class="small secondary" onclick="closeAppModal()">✕</button>
+      </div>
+      <div id="appModalSubtitle" class="subtitle" style="margin-bottom:12px;"></div>
+      <div id="appModalFields" style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;"></div>
+      <div id="appModalError" class="bad" style="font-size:0.82rem; margin-bottom:10px; display:none;"></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button type="button" class="secondary" style="flex:1;" onclick="closeAppModal()">Cancelar</button>
+        <button type="button" id="appModalConfirmBtn" style="flex:1;" onclick="submitAppModal()">Confirmar</button>
+      </div>
     </div>
   </div>
 

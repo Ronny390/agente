@@ -94,7 +94,7 @@ async function run() {
       authSecret,
       encryptionSecret: encSecret,
       adminPin,
-      adminPhone: '04147778899',
+      adminPhone: '04147778899,04141110000',
       notifyOwnerFn: async (text, payment) => { ownerNotifs.push({ text, payment }); },
       notifyUserFn: async (chatId, text) => { userNotifs.push({ chatId, text }); },
       testGeminiKeyFn: async (k) => (k.startsWith('AIzaSyValid') ? { ok: true } : { ok: false, error: 'Invalid' })
@@ -513,7 +513,74 @@ async function run() {
     assert.ok(userNotifs.some(n => String(n.chatId) === '5001' && n.text.includes('1 mes')));
     console.log('✅ Solicitudes de acceso, resta de días, planes mensuales y Modo Admin por teléfono pasaron');
 
-    // 9. Rate limiting en login protege contra fuerza bruta
+    // 9. Multi-Admin, edición de cliente, borrado seguro y visor de auditoría
+    const badPromote = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: dataB.user.id,
+      role: 'admin',
+      adminPin: 'WrongPin*'
+    }, pilotHeaders);
+    assert.strictEqual(badPromote.status, 403);
+
+    const goodPromote = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: dataB.user.id,
+      role: 'admin',
+      adminPin
+    }, pilotHeaders);
+    assert.strictEqual(goodPromote.status, 200);
+    assert.strictEqual(JSON.parse(goodPromote.raw).user.isAdmin, true);
+
+    const carlosLogin2 = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04129998877', pin: 'Carl+3344' });
+    const carlosHeaders2 = { Authorization: `Bearer ${JSON.parse(carlosLogin2.raw).token}` };
+    const carlosAdminLogs = await invoke(handler, 'GET', '/api/admin/security-logs', null, carlosHeaders2);
+    assert.strictEqual(carlosAdminLogs.status, 200);
+    assert.ok(JSON.parse(carlosAdminLogs.raw).events.some(e => e.type === 'ADMIN_ROLE_CHANGED'));
+
+    const envDemoteBlocked = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: createdPilot.id,
+      role: 'user',
+      adminPin
+    }, carlosHeaders2);
+    assert.strictEqual(envDemoteBlocked.status, 400);
+    assert.strictEqual(JSON.parse(envDemoteBlocked.raw).code, 'ENV_ADMIN_PROTECTED');
+
+    const selfDemoteBlocked = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: dataB.user.id,
+      role: 'user',
+      adminPin
+    }, carlosHeaders2);
+    assert.strictEqual(selfDemoteBlocked.status, 400);
+    assert.strictEqual(JSON.parse(selfDemoteBlocked.raw).code, 'SELF_DEMOTE_BLOCKED');
+
+    // Editar nombre y teléfono de Carlos y verificar login con nuevo teléfono
+    const editRes = await invoke(handler, 'POST', '/api/admin/users/update', {
+      userId: dataB.user.id,
+      name: 'Carlos Modificado',
+      phone: '04127776655'
+    }, admHeaders);
+    assert.strictEqual(editRes.status, 200);
+    const oldPhoneLogin = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04129998877', pin: 'Carl+3344' });
+    assert.strictEqual(oldPhoneLogin.status, 401);
+    const newPhoneLogin = await invoke(handler, 'POST', '/api/auth/login', { identifier: '04127776655', pin: 'Carl+3344' });
+    assert.strictEqual(newPhoneLogin.status, 200);
+    assert.strictEqual(JSON.parse(newPhoneLogin.raw).user.name, 'Carlos Modificado');
+
+    // Borrar cliente de prueba y solicitud resuelta (pero bloquear borrar ADMIN_PHONE)
+    const delProtected = await invoke(handler, 'POST', '/api/admin/users/delete', { userId: createdPilot.id }, admHeaders);
+    assert.strictEqual(delProtected.status, 400);
+    const delTempRes = await invoke(handler, 'POST', '/api/admin/users/create', {
+      name: 'Temp Delete',
+      phone: '04241234567',
+      pin: 'Temp*1234',
+      activeDays: 7
+    }, admHeaders);
+    const tempUserId = JSON.parse(delTempRes.raw).user.id;
+    const delOk = await invoke(handler, 'POST', '/api/admin/users/delete', { userId: tempUserId }, admHeaders);
+    assert.strictEqual(delOk.status, 200);
+    const delReqOk = await invoke(handler, 'POST', '/api/admin/requests/delete', { requestId: reqCreated.id }, admHeaders);
+    assert.strictEqual(delReqOk.status, 200);
+    console.log('✅ Multi-Admin, edición de cliente, borrado seguro y visor de auditoría pasaron');
+
+    // 10. Rate limiting en login protege contra fuerza bruta
     for (let i = 0; i < 5; i += 1) {
       await invoke(handler, 'POST', '/api/auth/login', { identifier: '04141112233', pin: 'Mala*0000' });
     }
@@ -543,6 +610,52 @@ async function run() {
     const autoAdmHeaders = { Authorization: `Bearer ${autoAdmData.token}` };
     assert.strictEqual((await invoke(autoHandler, 'GET', '/api/admin/overview', null, autoAdmHeaders)).status, 200);
     assert.strictEqual((await invoke(autoHandler, 'GET', '/api/state', null, autoAdmHeaders)).status, 200);
+
+    // 11. Aviso claro en login si solicitud está pendiente o rechazada, y traspaso web /api/accounts/transfer
+    const pendingReqRes = await invoke(autoHandler, 'POST', '/api/auth/request-access', {
+      name: 'Esperando Aprob',
+      phone: '04145550001',
+      pin: 'Espera*26'
+    }, { 'x-forwarded-for': '203.0.113.77' });
+    assert.strictEqual(pendingReqRes.status, 200);
+    const pendingReqId = JSON.parse(pendingReqRes.raw).request.id;
+
+    const tryPendingLogin = await invoke(autoHandler, 'POST', '/api/auth/login', {
+      identifier: '04145550001',
+      pin: 'Espera*26'
+    }, { 'x-forwarded-for': '203.0.113.78' });
+    assert.strictEqual(tryPendingLogin.status, 403);
+    assert.strictEqual(JSON.parse(tryPendingLogin.raw).code, 'ACCESS_REQUEST_PENDING');
+
+    await invoke(autoHandler, 'POST', '/api/admin/requests/reject', {
+      requestId: pendingReqId,
+      adminNote: 'Falta teléfono correcto'
+    }, autoAdmHeaders);
+    const tryRejectedLogin = await invoke(autoHandler, 'POST', '/api/auth/login', {
+      identifier: '04145550001',
+      pin: 'Espera*26'
+    }, { 'x-forwarded-for': '203.0.113.78' });
+    assert.strictEqual(tryRejectedLogin.status, 403);
+    assert.strictEqual(JSON.parse(tryRejectedLogin.raw).code, 'ACCESS_REQUEST_REJECTED');
+
+    // Traspaso / cambio vía API autenticado (en starterMode creamos cuenta Bs y transferimos)
+    const addBsRes = await invoke(autoHandler, 'POST', '/api/accounts/add', { name: 'BDV', currency: 'Bs' }, autoAdmHeaders);
+    assert.strictEqual(addBsRes.status, 200);
+    const bsAcc = JSON.parse(addBsRes.raw).summary.accounts.find(a => a.currency === 'Bs');
+    await invoke(autoHandler, 'POST', '/api/accounts/balance', { accountId: 'efectivo_usd', balance: 50 }, autoAdmHeaders);
+    await invoke(autoHandler, 'POST', '/api/bcv', { rate: 100 }, autoAdmHeaders);
+    const trfApiRes = await invoke(autoHandler, 'POST', '/api/accounts/transfer', {
+      fromAccountId: 'efectivo_usd',
+      toAccountId: bsAcc.id,
+      inputCurrency: 'USD',
+      amount: 15,
+      description: 'Cambio demo'
+    }, autoAdmHeaders);
+    assert.strictEqual(trfApiRes.status, 200);
+    const trfBody = JSON.parse(trfApiRes.raw);
+    assert.strictEqual(trfBody.summary.totalUsdCash, 35);
+    assert.strictEqual(trfBody.summary.totalBs, 1500);
+    console.log('✅ Aviso de solicitud pendiente/rechazada y traspasos /api/accounts/transfer pasaron');
 
     // Rate limit real en /api/auth/request-access bloquea al 6to intento desde misma IP
     for (let i = 0; i < 5; i += 1) {

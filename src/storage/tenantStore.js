@@ -636,6 +636,24 @@ async function listAccessRequests(opts = {}) {
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 }
 
+async function findLatestAccessRequestByIdentifier(identifier, opts = {}) {
+  const raw = String(identifier || '').trim();
+  if (!raw) return null;
+  let normEmail = '';
+  let normPhone = '';
+  if (raw.includes('@')) {
+    try { normEmail = normalizeEmail(raw); } catch (_) {}
+  } else {
+    try { normPhone = normalizePhone(raw); } catch (_) {}
+  }
+  if (!normEmail && !normPhone) return null;
+  const list = await listAccessRequests(opts);
+  return list.find(r =>
+    (normPhone && r.phone && r.phone === normPhone) ||
+    (normEmail && r.email && r.email.toLowerCase() === normEmail.toLowerCase())
+  ) || null;
+}
+
 async function approveAccessRequest(requestId, { days, planTier, adminNote = '' } = {}, opts = {}) {
   const store = createStoreAdapter(opts);
   const reqDoc = await store.getDoc(COLLECTIONS.accessRequests, requestId);
@@ -702,6 +720,67 @@ async function adminUpdateUser(userId, patch = {}, opts = {}) {
     const err = new Error('Usuario no encontrado.');
     err.code = 'USER_NOT_FOUND';
     throw err;
+  }
+  if (patch.name !== undefined) {
+    const nextName = String(patch.name || '').trim();
+    if (!nextName) {
+      const err = new Error('El nombre del cliente no puede quedar vacío.');
+      err.code = 'MISSING_NAME';
+      throw err;
+    }
+    user.name = nextName.slice(0, 50);
+  }
+  const prevEmail = user.email || '';
+  const prevPhone = user.phone || '';
+  const nextEmail = patch.email !== undefined ? (patch.email ? normalizeEmail(patch.email) : '') : prevEmail;
+  const nextPhone = patch.phone !== undefined ? (patch.phone ? normalizePhone(patch.phone) : '') : prevPhone;
+  if (!nextEmail && !nextPhone) {
+    const err = new Error('El cliente debe conservar al menos un teléfono o un correo.');
+    err.code = 'MISSING_IDENTIFIER';
+    throw err;
+  }
+  if (nextEmail !== prevEmail) {
+    if (nextEmail) {
+      const exEmail = await store.getDoc(COLLECTIONS.loginLookup, lookupDocId('email', nextEmail));
+      if (exEmail && exEmail.userId !== user.id) {
+        const err = new Error('Ya existe otra cuenta con ese correo electrónico.');
+        err.code = 'DUPLICATE_USER';
+        throw err;
+      }
+    }
+    if (prevEmail) {
+      await store.deleteDoc(COLLECTIONS.loginLookup, lookupDocId('email', prevEmail), { requireExisting: false });
+    }
+    if (nextEmail) {
+      await store.setDoc(COLLECTIONS.loginLookup, lookupDocId('email', nextEmail), { userId: user.id, kind: 'email' });
+    }
+    user.email = nextEmail;
+  }
+  if (nextPhone !== prevPhone) {
+    if (nextPhone) {
+      const exPhone = await store.getDoc(COLLECTIONS.loginLookup, lookupDocId('phone', nextPhone));
+      if (exPhone && exPhone.userId !== user.id) {
+        const err = new Error('Ya existe otra cuenta con ese teléfono.');
+        err.code = 'DUPLICATE_USER';
+        throw err;
+      }
+    }
+    if (prevPhone) {
+      await store.deleteDoc(COLLECTIONS.loginLookup, lookupDocId('phone', prevPhone), { requireExisting: false });
+    }
+    if (nextPhone) {
+      await store.setDoc(COLLECTIONS.loginLookup, lookupDocId('phone', nextPhone), { userId: user.id, kind: 'phone' });
+    }
+    user.phone = nextPhone;
+  }
+  if (patch.role !== undefined) {
+    const nextRole = String(patch.role || '').toLowerCase();
+    if (nextRole !== 'admin' && nextRole !== 'user') {
+      const err = new Error('Rol inválido (debe ser admin o user).');
+      err.code = 'INVALID_ROLE';
+      throw err;
+    }
+    user.role = nextRole;
   }
   if (patch.planTier !== undefined) {
     user.planTier = normalizeTier(patch.planTier);
@@ -783,6 +862,58 @@ async function rejectPaymentRequest(requestId, { adminNote = '' } = {}, opts = {
   reqDoc.adminNote = String(adminNote || '').trim().slice(0, 160);
   await store.setDoc(COLLECTIONS.payments, reqDoc.id, reqDoc);
   return reqDoc;
+}
+
+async function deleteUser(userId, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const user = await store.getDoc(COLLECTIONS.users, userId);
+  if (!user) {
+    const err = new Error('Usuario no encontrado.');
+    err.code = 'USER_NOT_FOUND';
+    throw err;
+  }
+  if (user.email) {
+    await store.deleteDoc(COLLECTIONS.loginLookup, lookupDocId('email', user.email), { requireExisting: false });
+  }
+  if (user.phone) {
+    await store.deleteDoc(COLLECTIONS.loginLookup, lookupDocId('phone', user.phone), { requireExisting: false });
+  }
+  if (user.linkCode) {
+    await store.deleteDoc(COLLECTIONS.linkCodes, user.linkCode, { requireExisting: false });
+  }
+  for (const cid of (user.telegramChatIds || [])) {
+    await store.deleteDoc(COLLECTIONS.telegramLinks, String(cid), { requireExisting: false });
+  }
+  for (const pk of (user.passkeys || [])) {
+    if (pk && pk.id) {
+      await store.deleteDoc(COLLECTIONS.passkeyLookup, passkeyLookupDocId(pk.id), { requireExisting: false });
+    }
+  }
+  await store.deleteDoc(COLLECTIONS.ledgers, user.id, { requireExisting: false });
+  await store.deleteDoc(COLLECTIONS.users, user.id, { requireExisting: false });
+  return sanitizeUser(user);
+}
+
+async function deleteAccessRequest(requestId, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const deleted = await store.deleteDoc(COLLECTIONS.accessRequests, requestId, { requireExisting: true });
+  if (!deleted) {
+    const err = new Error('Solicitud de acceso no encontrada.');
+    err.code = 'REQUEST_NOT_FOUND';
+    throw err;
+  }
+  return true;
+}
+
+async function deletePaymentRequest(paymentId, opts = {}) {
+  const store = createStoreAdapter(opts);
+  const deleted = await store.deleteDoc(COLLECTIONS.payments, paymentId, { requireExisting: true });
+  if (!deleted) {
+    const err = new Error('Registro de pago no encontrado.');
+    err.code = 'PAYMENT_NOT_FOUND';
+    throw err;
+  }
+  return true;
 }
 
 async function saveTenantDraft(draft, opts = {}) {
@@ -924,9 +1055,13 @@ module.exports = {
   listPaymentRequests,
   createAccessRequest,
   listAccessRequests,
+  findLatestAccessRequestByIdentifier,
   approveAccessRequest,
   rejectAccessRequest,
+  deleteAccessRequest,
+  deletePaymentRequest,
   adminUpdateUser,
+  deleteUser,
   approvePaymentRequest,
   rejectPaymentRequest,
   addUserPasskey,

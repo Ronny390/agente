@@ -217,37 +217,57 @@ function createRequestHandler(dataFilePath = null, options = {}) {
   };
 
   const resolveAdminContact = () => {
-    const rawPhone = String(options.adminPhone !== undefined ? options.adminPhone : (process.env.ADMIN_PHONE || '')).trim();
-    const rawEmail = String(options.adminEmail !== undefined ? options.adminEmail : (process.env.ADMIN_EMAIL || '')).trim();
-    let adminPhone = '';
-    let adminEmail = '';
-    try { if (rawPhone) adminPhone = tenantStore.normalizePhone(rawPhone); } catch (_) {}
-    try { if (rawEmail) adminEmail = tenantStore.normalizeEmail(rawEmail); } catch (_) {}
-    return { adminPhone, adminEmail };
+    const rawPhoneStr = String(options.adminPhone !== undefined ? options.adminPhone : (process.env.ADMIN_PHONE || '')).trim();
+    const rawEmailStr = String(options.adminEmail !== undefined ? options.adminEmail : (process.env.ADMIN_EMAIL || '')).trim();
+    const adminPhones = [];
+    const adminEmails = [];
+    for (const part of rawPhoneStr.split(',')) {
+      const clean = part.trim();
+      if (!clean) continue;
+      try { adminPhones.push(tenantStore.normalizePhone(clean)); } catch (_) {}
+    }
+    for (const part of rawEmailStr.split(',')) {
+      const clean = part.trim();
+      if (!clean) continue;
+      try { adminEmails.push(tenantStore.normalizeEmail(clean)); } catch (_) {}
+    }
+    return {
+      adminPhone: adminPhones[0] || '',
+      adminEmail: adminEmails[0] || '',
+      adminPhones,
+      adminEmails
+    };
+  };
+
+  const isEnvProtectedAdmin = (user) => {
+    if (!user) return false;
+    const { adminPhones, adminEmails } = resolveAdminContact();
+    if (user.phone && adminPhones.includes(String(user.phone))) return true;
+    if (user.email && adminEmails.some(e => e.toLowerCase() === String(user.email).toLowerCase())) return true;
+    return false;
   };
 
   const isUserAdminAccount = (user) => {
     if (!user) return false;
     if (user.role === 'admin') return true;
-    const { adminPhone, adminEmail } = resolveAdminContact();
-    if (adminPhone && user.phone && String(user.phone) === adminPhone) return true;
-    if (adminEmail && user.email && String(user.email).toLowerCase() === adminEmail.toLowerCase()) return true;
-    return false;
+    return isEnvProtectedAdmin(user);
   };
 
   const isAdminIdentifierMatch = (rawIdentifier) => {
     const raw = String(rawIdentifier || '').trim();
     if (!raw) return false;
-    const { adminPhone, adminEmail } = resolveAdminContact();
+    const { adminPhones, adminEmails } = resolveAdminContact();
     if (raw.includes('@')) {
       try {
-        return Boolean(adminEmail && tenantStore.normalizeEmail(raw) === adminEmail);
+        const em = tenantStore.normalizeEmail(raw).toLowerCase();
+        return adminEmails.some(e => e.toLowerCase() === em);
       } catch (_) {
         return false;
       }
     }
     try {
-      return Boolean(adminPhone && tenantStore.normalizePhone(raw) === adminPhone);
+      const ph = tenantStore.normalizePhone(raw);
+      return adminPhones.includes(ph);
     } catch (_) {
       return false;
     }
@@ -256,7 +276,13 @@ function createRequestHandler(dataFilePath = null, options = {}) {
   const withUserAdminFlag = (safeUser) => {
     if (!safeUser) return null;
     const adminFlag = isUserAdminAccount(safeUser);
-    return { ...safeUser, role: adminFlag ? 'admin' : (safeUser.role || 'user'), isAdmin: adminFlag };
+    const envProtected = isEnvProtectedAdmin(safeUser);
+    return {
+      ...safeUser,
+      role: adminFlag ? 'admin' : (safeUser.role || 'user'),
+      isAdmin: adminFlag,
+      isEnvAdmin: envProtected
+    };
   };
 
   const notifyOwnerSafely = async (text, payload) => {
@@ -266,9 +292,12 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         return;
       }
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-      const ownerChatId = (process.env.OWNER_TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
-      if (botToken && ownerChatId) {
-        await sendTelegramMessage(botToken, ownerChatId, text);
+      const rawChats = (process.env.OWNER_TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '').trim();
+      const chatIds = rawChats.split(',').map(s => s.trim()).filter(Boolean);
+      if (botToken && chatIds.length > 0) {
+        for (const cid of chatIds) {
+          await sendTelegramMessage(botToken, cid, text).catch(() => null);
+        }
       }
     } catch (_) {}
   };
@@ -314,6 +343,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/parallel': (state, body) => engine.setParallelRate(state, body.rate, 'manual'),
     '/api/accounts/balance': (state, body) => engine.setAccountInitialBalance(state, body),
     '/api/accounts/reconcile': (state, body) => engine.reconcileAccount(state, body),
+    '/api/accounts/transfer': (state, body) => engine.transferBetweenAccounts(state, body),
     '/api/accounts/add': (state, body) => engine.addAccount(state, body),
     '/api/accounts/rename': (state, body) => engine.renameAccount(state, body),
     '/api/accounts/delete': (state, body) => engine.removeAccount(state, body),
@@ -506,6 +536,21 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             }
           }
           if (!user) {
+            const latestReq = await tenantStore.findLatestAccessRequestByIdentifier(body.identifier, tenantOpts);
+            if (latestReq && latestReq.status === 'pending') {
+              return sendJson(res, 403, {
+                error: 'Tu solicitud de acceso sigue pendiente por aprobación del administrador. Apenas la apruebe podrás entrar.',
+                code: 'ACCESS_REQUEST_PENDING'
+              });
+            }
+            if (latestReq && latestReq.status === 'rejected') {
+              return sendJson(res, 403, {
+                error: latestReq.adminNote
+                  ? `Tu solicitud de acceso fue rechazada (${latestReq.adminNote}). Contacta al administrador.`
+                  : 'Tu solicitud de acceso fue rechazada. Contacta al administrador.',
+                code: 'ACCESS_REQUEST_REJECTED'
+              });
+            }
             const failInfo = await security.recordPinFailure(`login_${clientIp}`, securityOpts);
             if (failInfo.locked) {
               return sendJson(res, 429, { error: 'Bloqueado 15 minutos por intentos fallidos.', code: 'PIN_LOCKED' });
@@ -611,20 +656,26 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             return sendJson(res, 403, { error: 'Se requiere sesión de administrador.', code: 'ADMIN_REQUIRED' });
           }
           if (req.method === 'GET' && pathname === '/api/admin/overview') {
-            const [users, payments, accessRequests, billingInfo] = await Promise.all([
+            const [users, payments, accessRequests, billingInfo, securityLogs] = await Promise.all([
               tenantStore.listUsers(tenantOpts),
               tenantStore.listPaymentRequests(tenantOpts),
               tenantStore.listAccessRequests(tenantOpts),
-              tenantStore.getBillingSettings(tenantOpts)
+              tenantStore.getBillingSettings(tenantOpts),
+              security.getSecurityLogs(securityOpts)
             ]);
             return sendJson(res, 200, {
               users: users.map(withUserAdminFlag),
               payments,
               accessRequests,
+              securityLogs: (securityLogs || []).slice(0, 50),
               plans,
               botUsername,
               billingInfo
             });
+          }
+          if (req.method === 'GET' && pathname === '/api/admin/security-logs') {
+            const events = await security.getSecurityLogs(securityOpts);
+            return sendJson(res, 200, { events: (events || []).slice(0, 80) });
           }
           if (req.method === 'POST' && pathname === '/api/admin/billing-settings') {
             const body = await readJsonBody(req);
@@ -650,15 +701,51 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           }
           if (req.method === 'POST' && pathname === '/api/admin/users/update') {
             const body = await readJsonBody(req);
+            if (body.role !== undefined) {
+              const targetRaw = await tenantStore.getRawUserById(body.userId, tenantOpts);
+              if (!targetRaw) {
+                return sendJson(res, 404, { error: 'Usuario no encontrado.', code: 'USER_NOT_FOUND' });
+              }
+              if (session.role !== 'admin' && adminPin && !isValidPin(adminPin, String(body.adminPin || ''))) {
+                return sendJson(res, 403, { error: 'Ingresa tu ADMIN_PIN para otorgar o quitar permisos de Administrador.', code: 'INVALID_ADMIN_PIN' });
+              }
+              if (String(body.role).toLowerCase() === 'user') {
+                if (isEnvProtectedAdmin(targetRaw)) {
+                  return sendJson(res, 400, { error: 'Este usuario está protegido por ADMIN_PHONE/ADMIN_EMAIL en variables de entorno.', code: 'ENV_ADMIN_PROTECTED' });
+                }
+                if (session.userId && session.userId === targetRaw.id) {
+                  return sendJson(res, 400, { error: 'No puedes quitarte el rol de Administrador a ti mismo.', code: 'SELF_DEMOTE_BLOCKED' });
+                }
+              }
+            }
             const updated = await tenantStore.adminUpdateUser(body.userId, {
+              name: body.name,
+              phone: body.phone,
+              email: body.email,
+              role: body.role,
               planTier: body.planTier,
               planStatus: body.planStatus,
               addDays: body.addDays,
               expiresAt: body.expiresAt,
               newPin: body.newPin
             }, tenantOpts);
-            await security.appendSecurityLog('ADMIN_UPDATE_USER', `Usuario ${updated.id} actualizado (${updated.planTier} / ${updated.planStatus})`, securityOpts);
-            return sendJson(res, 200, { ok: true, user: updated });
+            const flagged = withUserAdminFlag(updated);
+            const logType = body.role !== undefined ? 'ADMIN_ROLE_CHANGED' : 'ADMIN_UPDATE_USER';
+            await security.appendSecurityLog(logType, `Usuario ${flagged.name} (${flagged.id}): ${flagged.role} · ${flagged.planTier}/${flagged.planStatus}`, securityOpts);
+            return sendJson(res, 200, { ok: true, user: flagged });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/users/delete') {
+            const body = await readJsonBody(req);
+            const targetRaw = await tenantStore.getRawUserById(body.userId, tenantOpts);
+            if (!targetRaw) {
+              return sendJson(res, 404, { error: 'Usuario no encontrado.', code: 'USER_NOT_FOUND' });
+            }
+            if (isEnvProtectedAdmin(targetRaw) || (session.userId && session.userId === targetRaw.id)) {
+              return sendJson(res, 400, { error: 'No puedes eliminar la cuenta del administrador principal ni tu propia sesión.', code: 'DELETE_PROTECTED_ADMIN' });
+            }
+            const deleted = await tenantStore.deleteUser(body.userId, tenantOpts);
+            await security.appendSecurityLog('ADMIN_DELETE_USER', `Cliente eliminado: ${deleted.name} (${deleted.id})`, securityOpts);
+            return sendJson(res, 200, { ok: true, user: deleted });
           }
           if (req.method === 'POST' && pathname === '/api/admin/payments/approve') {
             const body = await readJsonBody(req);
@@ -699,6 +786,16 @@ function createRequestHandler(dataFilePath = null, options = {}) {
               adminNote: body.adminNote
             }, tenantOpts);
             return sendJson(res, 200, { ok: true, request });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/requests/delete') {
+            const body = await readJsonBody(req);
+            await tenantStore.deleteAccessRequest(body.requestId, tenantOpts);
+            return sendJson(res, 200, { ok: true });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/payments/delete') {
+            const body = await readJsonBody(req);
+            await tenantStore.deletePaymentRequest(body.requestId, tenantOpts);
+            return sendJson(res, 200, { ok: true });
           }
           return sendJson(res, 404, { error: 'Ruta de administrador no encontrada.' });
         }

@@ -843,6 +843,121 @@ function recordIncome(state, payload) {
 }
 
 /**
+ * Registra un traspaso o cambio de moneda entre dos cuentas propias.
+ * No cuenta como gasto ni como ingreso en métricas/gráficas.
+ */
+function transferBetweenAccounts(state, payload) {
+  const {
+    fromAccountId,
+    toAccountId,
+    amount,
+    inputCurrency,
+    rateType = 'bcv',
+    customRate = null,
+    description = '',
+    date
+  } = payload || {};
+
+  const next = normalizeLedger(state);
+  const fromAcc = findAccount(next, fromAccountId);
+  const toAcc = findAccount(next, toAccountId);
+  if (fromAcc.id === toAcc.id) {
+    const err = new Error('Elige dos cuentas distintas para transferir.');
+    err.code = 'SAME_ACCOUNT';
+    throw err;
+  }
+
+  const effectiveInputCurrency = inputCurrency || fromAcc.currency;
+  const parsedCustom = (customRate !== null && customRate !== undefined && String(customRate).trim() !== '')
+    ? parseMoney(customRate)
+    : 0;
+  const useCustom = Number.isFinite(parsedCustom) && parsedCustom > 0;
+  const effBcv = useCustom ? parsedCustom : next.bcvRate;
+  const effPar = useCustom ? 0 : next.parallelRate;
+  const effRateType = useCustom ? 'bcv' : rateType;
+
+  const outConv = resolveCurrencyConversion({
+    amount,
+    inputCurrency: effectiveInputCurrency,
+    accountCurrency: fromAcc.currency,
+    bcvRate: effBcv,
+    parallelRate: effPar,
+    rateType: effRateType
+  });
+
+  const inConv = fromAcc.currency === toAcc.currency
+    ? outConv
+    : resolveCurrencyConversion({
+        amount,
+        inputCurrency: effectiveInputCurrency,
+        accountCurrency: toAcc.currency,
+        bcvRate: effBcv,
+        parallelRate: effPar,
+        rateType: effRateType
+      });
+
+  debitAccount(fromAcc, outConv.amountAccount);
+  toAcc.balance = round2(toAcc.balance + inConv.amountAccount);
+
+  const txDate = date || todayISO();
+  const nowIso = new Date().toISOString();
+  const transferGroupId = createId('trf');
+  const outTxId = createId('tx');
+  const inTxId = createId('tx');
+  const noteSuffix = description && String(description).trim() ? ` (${String(description).trim()})` : '';
+
+  next.transactions.unshift({
+    id: inTxId,
+    type: 'transfer_in',
+    date: txDate,
+    accountId: toAcc.id,
+    accountName: toAcc.name,
+    currency: toAcc.currency,
+    inputCurrency: effectiveInputCurrency,
+    amountAccount: inConv.amountAccount,
+    amountUsd: inConv.amountUsd,
+    amountBs: inConv.amountBs,
+    ...buildTxRateSnapshot(inConv),
+    category: 'Traspaso / Cambio',
+    description: `Recibido de ${fromAcc.name}${noteSuffix}`,
+    meta: {
+      transferGroupId,
+      peerTxId: outTxId,
+      peerAccountId: fromAcc.id,
+      peerAccountName: fromAcc.name,
+      customRate: useCustom ? parsedCustom : 0
+    },
+    createdAt: nowIso
+  });
+
+  next.transactions.unshift({
+    id: outTxId,
+    type: 'transfer_out',
+    date: txDate,
+    accountId: fromAcc.id,
+    accountName: fromAcc.name,
+    currency: fromAcc.currency,
+    inputCurrency: effectiveInputCurrency,
+    amountAccount: -outConv.amountAccount,
+    amountUsd: outConv.amountUsd,
+    amountBs: outConv.amountBs,
+    ...buildTxRateSnapshot(outConv),
+    category: 'Traspaso / Cambio',
+    description: `Enviado a ${toAcc.name}${noteSuffix}`,
+    meta: {
+      transferGroupId,
+      peerTxId: inTxId,
+      peerAccountId: toAcc.id,
+      peerAccountName: toAcc.name,
+      customRate: useCustom ? parsedCustom : 0
+    },
+    createdAt: nowIso
+  });
+
+  return next;
+}
+
+/**
  * Registra un gasto de contado (puede ingresarse en $ o en Bs, pero nunca descuenta $ si la cuenta es Bs sin convertir).
  */
 function recordExpense(state, payload) {
@@ -1893,7 +2008,9 @@ function deleteTransaction(state, transactionId) {
     'reconcile_loss',
     'reconcile_gain',
     'balance_adjustment',
-    'cashea_payment'
+    'cashea_payment',
+    'transfer_out',
+    'transfer_in'
   ]);
 
   if (!reversibleTypes.has(tx.type)) {
@@ -1923,7 +2040,28 @@ function deleteTransaction(state, transactionId) {
     throw err;
   }
 
+  let peerTransferTx = null;
+  let peerTransferAccount = null;
+  let peerReversedBalance = 0;
+  if ((tx.type === 'transfer_out' || tx.type === 'transfer_in') && tx.meta && tx.meta.peerTxId) {
+    peerTransferTx = next.transactions.find(t => t.id === tx.meta.peerTxId);
+    if (peerTransferTx) {
+      peerTransferAccount = findAccount(next, peerTransferTx.accountId);
+      peerReversedBalance = round2(peerTransferAccount.balance - Number(peerTransferTx.amountAccount || 0));
+      if (peerReversedBalance < 0) {
+        const err = new Error(
+          `No se puede anular este traspaso porque ${peerTransferAccount.name} quedaría con saldo negativo (${peerReversedBalance} ${peerTransferAccount.currency}).`
+        );
+        err.code = 'INSUFFICIENT_FUNDS';
+        throw err;
+      }
+    }
+  }
+
   account.balance = reversedBalance;
+  if (peerTransferAccount) {
+    peerTransferAccount.balance = peerReversedBalance;
+  }
 
   if (tx.type === 'cashea_payment') {
     revertCasheaInstallmentFromTx(next, tx);
@@ -1967,6 +2105,10 @@ function deleteTransaction(state, transactionId) {
   if (linkedFeeTx) {
     const feeIdx = next.transactions.findIndex(t => t.id === linkedFeeTx.id);
     if (feeIdx !== -1) next.transactions.splice(feeIdx, 1);
+  }
+  if (peerTransferTx) {
+    const peerIdx = next.transactions.findIndex(t => t.id === peerTransferTx.id);
+    if (peerIdx !== -1) next.transactions.splice(peerIdx, 1);
   }
   return next;
 }
@@ -2132,6 +2274,7 @@ module.exports = {
   calculatePagoMovilFee,
   setAccountInitialBalance,
   reconcileAccount,
+  transferBetweenAccounts,
   deleteTransaction,
   recordIncome,
   recordExpense,
