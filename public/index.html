@@ -28,6 +28,14 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <!-- Splash neutro inicial mientras se verifica sesión/PIN (evita mostrar UI interna antes de validar) -->
+  <div id="appBootSplash" class="pin-overlay" style="display:flex; z-index:1100;">
+    <div class="pin-card" style="max-width:340px; text-align:center; padding:26px 20px;">
+      <h2 style="margin:0 0 8px 0; font-size:1.2rem;">Asistente Financiero ($ / Bs)</h2>
+      <div class="subtitle" id="appBootSplashText">Verificando sesión...</div>
+    </div>
+  </div>
+
   <!-- Login / Registro / Solicitud de Acceso / Emergencia #admin -->
   <div id="saasAuthOverlay" class="pin-overlay">
     <div class="pin-card" style="max-width:460px;">
@@ -50,6 +58,9 @@
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 0 0 8 11a4 4 0 1 1 8 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0 0 15.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 0 0 8 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
           <span>Ingresar con Huella / Face ID</span>
         </button>
+        <div id="bioLoginHint" class="subtitle" style="display:none; font-size:0.75rem; margin-top:6px; text-align:center;">
+          ¿Primera vez? Entra con tu clave y activa tu huella en Configuración → Huella / Face ID.
+        </div>
         <div class="subtitle" style="font-size:0.76rem; margin-top:10px; text-align:center;">
           ¿Olvidaste tu clave? Contáctanos por soporte para restablecerla.
         </div>
@@ -392,7 +403,7 @@
   </div>
 
   <!-- Aplicación Principal con Menú Lateral Desplegable estilo BDV -->
-  <div id="mainAppContainer" class="app-shell">
+  <div id="mainAppContainer" class="app-shell" style="display:none;">
     <div id="drawerBackdrop" class="drawer-backdrop" onclick="toggleSideDrawer(false)"></div>
 
     <aside id="sideDrawer" class="side-drawer" aria-label="Menú principal">
@@ -482,18 +493,20 @@
       <main class="container">
         <div id="saasExpiredBanner" class="toast error" style="position:static; display:none; max-width:none; margin-bottom:14px;"></div>
 
-        <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:14px; padding:12px 14px; border-color:var(--accent);">
+        <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:14px; padding:13px 15px; border-color:var(--accent-border);">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-            <strong style="font-size:0.9rem;">Primeros pasos rápidos</strong>
+            <strong id="saasQuickStartTitle" style="font-size:0.92rem;">Primeros pasos rápidos</strong>
             <button type="button" class="small secondary" onclick="dismissQuickStart()">Ocultar</button>
           </div>
-          <div id="saasQuickStartSteps" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;"></div>
+          <div id="saasQuickStartProgress" class="progress-bar" style="margin-top:0; margin-bottom:10px; display:none;">
+            <div id="saasQuickStartProgressFill" class="progress-fill" style="width:0%;"></div>
+          </div>
+          <div id="saasQuickStartSteps"></div>
         </div>
 
         <!-- MÓDULO 1: INICIO -->
         <section id="view-home" class="app-view">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
-            <span class="subtitle">Tu resumen financiero al instante</span>
+          <div style="display:flex; justify-content:flex-end; align-items:center; margin-bottom:10px; gap:8px;">
             <button type="button" class="small secondary" id="btnReorderHome" onclick="toggleReorderMode('home', this)">Ordenar tarjetas ⇅</button>
           </div>
 
@@ -617,6 +630,17 @@
                     <option value="parallel">Paralela</option>
                   </select>
                 </div>
+                <div class="full" id="expPagoMovilWrap" style="display:none;">
+                  <div class="status-row" style="margin-bottom:0;">
+                    <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer; color:var(--text); font-weight:600;">
+                      <input id="expIsPagoMovil" type="checkbox" style="width:auto;" onchange="updateConversionPreview()" />
+                      <span id="expPagoMovilLabel">Es Pago Móvil (aplica comisión BCV)</span>
+                    </label>
+                    <div id="expCustomFeeWrap" style="display:none; align-items:center; gap:6px;">
+                      <input id="expCustomFee" type="text" inputmode="decimal" placeholder="Auto (Bs)" style="width:125px; padding:5px 8px; font-size:0.82rem;" oninput="updateConversionPreview()" title="Opcional: escribe comisión exacta en Bs o deja vacío para calcular automático" />
+                    </div>
+                  </div>
+                </div>
                 <div class="full" id="expPreview" style="font-size:0.81rem; color:var(--muted);"></div>
                 <div class="full">
                   <button onclick="submitExpense()">Registrar Gasto</button>
@@ -670,8 +694,8 @@
             </div>
 
             <div id="tab-cashea" class="tab-pane" style="display:none;">
-              <div class="subtitle" style="margin-bottom:8px;">
-                Solo registro y control de cuotas: la app no cobra ni mueve dinero en Cashea, Krece o bancos automáticamente.
+              <div class="subtitle" style="margin-bottom:10px;">
+                Control de cuotas: la app no debita dinero en Cashea, Krece o bancos automáticamente.
               </div>
               <div class="form-grid">
                 <div>
@@ -879,14 +903,15 @@
               <button type="button" class="small secondary" onclick="openConfigAccountsTab()">+ Agregar / Renombrar cuentas</button>
             </div>
             <div id="accountsList" class="accounts-grid"></div>
-            <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;">
+            <hr class="section-divider" />
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
               <select id="adjAccount"></select>
               <input id="adjBalance" type="text" inputmode="decimal" placeholder="Ej. 130.000,00" style="width:155px;" />
               <button class="secondary" onclick="adjustBalance()" title="Para establecer tu saldo inicial">Fijar Saldo</button>
               <button onclick="reconcileBalance()" title="Si el banco tiene menos o más que la app, registra la diferencia">Cuadrar Banco</button>
             </div>
             <div class="subtitle" style="margin-top:8px;">
-              ¿Tu banco tiene menos de lo que dice la app? Usa <strong>Cuadrar Banco</strong> para registrar el faltante como gasto olvidado.
+              <strong>Fijar Saldo</strong> ajusta tu saldo inicial; <strong>Cuadrar Banco</strong> registra faltantes o sobrantes frente al banco.
             </div>
           </div>
         </section>
@@ -956,8 +981,7 @@
 
         <!-- MÓDULO 5: PENDIENTES Y MOVIMIENTOS (Con tablas reordenables ↑/↓) -->
         <section id="view-tables" class="app-view" style="display:none;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
-            <span class="subtitle">Organiza el orden de tus tablas con las flechas</span>
+          <div style="display:flex; justify-content:flex-end; align-items:center; margin-bottom:10px; gap:8px;">
             <button type="button" class="small secondary" id="btnReorderTables" onclick="toggleReorderMode('tables', this)">Ordenar tablas ⇅</button>
           </div>
 
@@ -1024,39 +1048,51 @@
         <section id="view-bot" class="app-view" style="display:none;">
           <div id="saasBotPlanBox" style="display:none; margin-bottom:14px;">
             <div class="card" style="margin-bottom:12px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-                <strong>1. Cómo conectar tu Telegram privado</strong>
-                <div style="display:flex; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <strong>1. Bot de Telegram Privado</strong>
+                <button type="button" id="tgToggleGuideBtn" class="small secondary" style="display:none;" onclick="toggleTelegramSetupGuide()">+ Vincular otro</button>
+              </div>
+              <div id="saasLinkedChatsList" style="margin-bottom:8px;"></div>
+              <div id="tgSetupGuide">
+                <div class="subtitle" style="margin-bottom:8px; line-height:1.5;">
+                  1) Busca <strong id="saasBotHandle">nuestro bot oficial</strong> en Telegram y presiona <strong>Iniciar</strong>.<br />
+                  2) Envía este comando en el chat del bot:
+                </div>
+                <div class="bot-box" style="min-height:auto; margin-bottom:8px;" id="saasLinkCommandBox">/vincular ------</div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   <button type="button" class="small" onclick="copySaasLinkCmd()">Copiar comando</button>
                   <button type="button" class="small secondary" onclick="saasRegenerateLinkCode()">Nuevo código</button>
                 </div>
               </div>
-              <div class="subtitle" style="margin-bottom:8px; line-height:1.5;">
-                1) Busca <strong id="saasBotHandle">nuestro bot oficial</strong> en Telegram y presiona <strong>Iniciar</strong>.<br />
-                2) Envía este mensaje exacto en el chat del bot:<br />
-                3) Listo: ya puedes usar <code>/gasto</code>, <code>/ingreso</code>, <code>/saldo</code> y recibir tu resumen diario.
-              </div>
-              <div class="bot-box" style="min-height:auto; margin-bottom:8px;" id="saasLinkCommandBox">/vincular ------</div>
-              <div id="saasLinkedChatsList" class="subtitle">Sin chats vinculados aún.</div>
             </div>
 
             <div class="card" style="margin-bottom:12px;">
               <strong style="display:block; margin-bottom:6px;">2. Tu Plan y Clave IA de Gemini (BYOK)</strong>
               <div id="saasPlanSummaryText" class="subtitle" style="margin-bottom:10px;">—</div>
               <div id="saasByokWrap" style="display:none;">
-                <label>Tu API Key gratuita de Google AI Studio (<span id="saasGeminiMaskLabel">Sin configurar</span>)</label>
-                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
-                  <input id="saasGeminiKeyInput" type="password" placeholder="AIzaSy..." style="flex:1 1 200px;" />
-                  <button type="button" class="small" onclick="saasSaveGeminiKey()">Guardar clave</button>
-                  <button type="button" class="small secondary" onclick="saasTestGeminiKey()">Probar</button>
-                  <button type="button" class="small secondary" onclick="saasDeleteGeminiKey()">Quitar</button>
+                <div id="saasGeminiConfiguredRow" class="status-row" style="display:none;">
+                  <span style="font-size:0.86rem;"><span class="ok" style="font-weight:700;">✓ Clave Gemini configurada</span> (<span id="saasGeminiMaskLabel"></span>)</span>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="small secondary" onclick="toggleGeminiKeyEdit()">Cambiar</button>
+                    <button type="button" class="small secondary" onclick="saasTestGeminiKey()">Probar</button>
+                    <button type="button" class="small secondary" onclick="saasDeleteGeminiKey()">Quitar</button>
+                  </div>
                 </div>
-                <div class="subtitle" style="font-size:0.76rem;">
-                  Guía rápida: 1) Entra a aistudio.google.com → 2) Create API Key → 3) Pégala aquí. Se guarda cifrada y es solo tuya.
+                <div id="saasGeminiEditWrap">
+                  <label>API Key gratuita de Google AI Studio (<span id="saasGeminiMaskEmptyLabel">Sin configurar</span>)</label>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+                    <input id="saasGeminiKeyInput" type="password" placeholder="AIzaSy..." style="flex:1 1 200px;" />
+                    <button type="button" class="small" onclick="saasSaveGeminiKey()">Guardar clave</button>
+                    <button type="button" class="small secondary" onclick="saasTestGeminiKey()">Probar</button>
+                    <button type="button" id="saasGeminiCancelEditBtn" class="small secondary" style="display:none;" onclick="toggleGeminiKeyEdit(false)">Cerrar</button>
+                  </div>
+                  <div class="subtitle" style="font-size:0.76rem;">
+                    1) Entra a aistudio.google.com → 2) Create API Key → 3) Pégala aquí (se guarda cifrada).
+                  </div>
                 </div>
               </div>
               <div id="saasBasicAiHint" class="subtitle" style="display:none; font-size:0.8rem;">
-                En Plan Básico todos los comandos rápidos (<code>/gasto</code>, <code>/ingreso</code>, <code>/saldo</code>, <code>/ayuda</code>) y el check-in diario funcionan sin necesidad de clave Gemini. Para fotos y lenguaje natural, cambia a Plan Pro abajo.
+                En Plan Básico todos los comandos rápidos (<code>/gasto</code>, <code>/ingreso</code>, <code>/saldo</code>, <code>/ayuda</code>) funcionan directo. Para fotos y lenguaje natural, cambia a Plan Pro abajo.
               </div>
             </div>
 
@@ -1107,7 +1143,7 @@
 
           <div class="card">
             <h3>Consola Rápida del Asistente</h3>
-            <div class="bot-box" id="botReply">Puedes preguntar directo (ej: "cuanto tengo", "cashea", "emprendimiento") o usar comandos (/ayuda, /gasto 500bs bdv jugo).</div>
+            <div class="bot-box" id="botReply">Pregunta directo ("cuanto tengo", "cashea") o usa comandos (/ayuda, /gasto 500bs bdv jugo).</div>
             <div class="bot-actions">
               <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" onkeydown="if(event.key==='Enter'){event.preventDefault();sendBotCmd();}" />
               <button onclick="sendBotCmd()">Enviar</button>
@@ -1130,9 +1166,8 @@
 
             <!-- Subtab Apariencia y Orden -->
             <div id="cfg-sub-appearance" class="cfg-subpane">
-              <div class="card" style="background:var(--surface-sub); margin-bottom:12px;">
-                <div style="font-size:0.88rem; font-weight:700; margin-bottom:4px;">Color principal de la aplicación</div>
-                <div class="subtitle" style="margin-bottom:10px;">Elige el color que más te guste (estilo Banco de Venezuela).</div>
+              <div class="card-subblock">
+                <div style="font-size:0.9rem; font-weight:700; margin-bottom:10px;">Color principal de la aplicación</div>
                 <div class="swatch-row" id="accentSwatchRow">
                   <button type="button" class="swatch-btn" data-accent="crimson" style="background:#be123c; color:#fff;" onclick="setAccentColor('crimson')" title="Vinotinto BDV" aria-label="Vinotinto"></button>
                   <button type="button" class="swatch-btn" data-accent="blue" style="background:#0284c7; color:#fff;" onclick="setAccentColor('blue')" title="Azul" aria-label="Azul"></button>
@@ -1146,7 +1181,7 @@
                 <label class="toggle-row" for="cfgDarkModeToggle">
                   <div>
                     <span class="toggle-title">Modo Oscuro (Nocturno)</span>
-                    <span class="toggle-desc">Desactívalo para usar fondo blanco claro (recomendado para lectura cómoda).</span>
+                    <span class="toggle-desc">Fondo oscuro para usar de noche.</span>
                   </div>
                   <span class="switch">
                     <input id="cfgDarkModeToggle" type="checkbox" onchange="toggleDarkTheme(this.checked)" />
@@ -1155,17 +1190,15 @@
                 </label>
               </div>
 
-              <div class="card" style="background:var(--surface-sub); margin-bottom:12px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-                  <strong>Orden de Tablas y Gráficas</strong>
+              <div class="card-subblock">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                  <strong style="font-size:0.94rem;">Orden de Tablas y Gráficas</strong>
                   <button type="button" class="small secondary" onclick="resetAllOrder()">Restablecer orden original</button>
-                </div>
-                <div class="subtitle" style="margin-bottom:10px;">
-                  Sube o baja qué quieres ver primero en <strong>Gráficos</strong>, <strong>Tablas</strong> o <strong>Inicio</strong>.
                 </div>
                 <div id="cfgOrderLists"></div>
               </div>
 
+              <hr class="section-divider" />
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" class="secondary" onclick="downloadBackup()">Descargar Respaldo JSON</button>
                 <button type="button" class="secondary" id="cfgSecurityBtn" onclick="openSecurityModal()">Ver Logs de Seguridad</button>
@@ -1174,12 +1207,11 @@
 
             <!-- Subtab Módulos -->
             <div id="cfg-sub-modules" class="cfg-subpane" style="display:none;">
-              <div class="subtitle" style="margin-bottom:10px;">Activa o desactiva secciones del sistema según lo que uses.</div>
               <div class="toggle-list">
                 <label class="toggle-row" for="cfgCreditsEnabled">
                   <div>
                     <span class="toggle-title">Créditos y Cuotas (Cashea, Krece, Tarjeta)</span>
-                    <span class="toggle-desc">Muestra u oculta la pestaña, tabla de cuotas pendientes y tarjeta de deuda.</span>
+                    <span class="toggle-desc">Pestaña, tabla de cuotas pendientes y deuda.</span>
                   </div>
                   <span class="switch">
                     <input id="cfgCreditsEnabled" type="checkbox" onchange="cfgSaveModules()" />
@@ -1190,7 +1222,7 @@
                 <label class="toggle-row" for="cfgBusinessEnabled">
                   <div>
                     <span class="toggle-title">Emprendimiento / Negocio</span>
-                    <span class="toggle-desc">Muestra u oculta la pestaña de inversión, capital por recuperar, stock y ganancias.</span>
+                    <span class="toggle-desc">Inversión, capital por recuperar, stock y ganancias.</span>
                   </div>
                   <span class="switch">
                     <input id="cfgBusinessEnabled" type="checkbox" onchange="cfgSaveModules()" />
@@ -1201,7 +1233,7 @@
                 <label class="toggle-row" for="cfgPlanEnabled">
                   <div>
                     <span class="toggle-title">Planificación automática de cobros</span>
-                    <span class="toggle-desc">Activa tramos de ingreso y cálculo automático de apartado al registrar un pago.</span>
+                    <span class="toggle-desc">Tramos de ingreso y cálculo automático de apartado.</span>
                   </div>
                   <span class="switch">
                     <input id="cfgPlanEnabled" type="checkbox" onchange="cfgSavePlanning()" />
@@ -1209,6 +1241,7 @@
                   </span>
                 </label>
               </div>
+              <hr class="section-divider" />
               <div class="form-grid">
                 <div>
                   <label>Nombre del módulo de créditos</label>
@@ -1216,6 +1249,29 @@
                 </div>
                 <div style="display:flex; align-items:flex-end;">
                   <button type="button" class="secondary" style="width:100%;" onclick="cfgSaveModules()">Guardar nombre</button>
+                </div>
+              </div>
+              <hr class="section-divider" />
+              <div class="card-subblock">
+                <div style="font-size:0.9rem; font-weight:700; margin-bottom:10px;">Tarifa Comisión Pago Móvil (BCV)</div>
+                <div class="form-grid">
+                  <div>
+                    <label>Porcentaje (%)</label>
+                    <input id="cfgPmRatePct" type="text" inputmode="decimal" placeholder="0,30" />
+                  </div>
+                  <div>
+                    <label>Mínimo por operación (Bs)</label>
+                    <input id="cfgPmMinFeeBs" type="text" inputmode="decimal" placeholder="14" />
+                  </div>
+                  <div class="full">
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--text);">
+                      <input id="cfgPmSameBankFree" type="checkbox" style="width:auto;" />
+                      <span>Mismo banco sin comisión (0 Bs)</span>
+                    </label>
+                  </div>
+                  <div class="full">
+                    <button type="button" class="secondary" onclick="cfgSavePagoMovil()">Guardar tarifa Pago Móvil</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1237,7 +1293,11 @@
                 <div class="full" style="display:flex; gap:8px; flex-wrap:wrap;">
                   <button type="button" onclick="cfgAddAccount()">Agregar Cuenta</button>
                 </div>
-                <div class="full" id="cfgAccountsList"></div>
+              </div>
+              <hr class="section-divider" />
+              <div class="order-group-card">
+                <div class="order-group-head"><span>Cuentas registradas</span></div>
+                <div class="order-group-list" id="cfgAccountsList"></div>
               </div>
             </div>
 
@@ -1248,14 +1308,15 @@
                   <input id="cfgCatName" type="text" placeholder="Ej. Carro / Mascota / Gimnasio" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();cfgAddCategory();}" />
                   <button type="button" onclick="cfgAddCategory()">Agregar Categoría</button>
                 </div>
-                <div class="full subtitle" id="cfgCategoriesTitle" style="font-size:0.78rem;">Categorías activas:</div>
-                <div class="full cfg-cat-grid" id="cfgCategoriesList"></div>
               </div>
+              <hr class="section-divider" />
+              <div class="subtitle" id="cfgCategoriesTitle" style="font-size:0.78rem; margin-bottom:8px;">Categorías activas:</div>
+              <div class="cfg-cat-grid" id="cfgCategoriesList"></div>
             </div>
 
             <!-- Subtab Planificación -->
             <div id="cfg-sub-planning" class="cfg-subpane" style="display:none;">
-              <div id="cfgPlanDisabledHint" class="account-row" style="display:none; background:var(--surface-sub); padding:10px 12px; border-radius:10px; border:1px solid var(--border); margin-bottom:12px;">
+              <div id="cfgPlanDisabledHint" class="status-row" style="display:none; margin-bottom:12px;">
                 <span class="subtitle">La planificación automática está desactivada.</span>
                 <button type="button" class="small" onclick="cfgEnablePlanningNow()">Activar ahora</button>
               </div>
@@ -1267,29 +1328,44 @@
                 <div style="display:flex; align-items:flex-end;">
                   <button type="button" class="secondary" style="width:100%;" onclick="cfgSavePlanning()">Guardar nombre apartado</button>
                 </div>
-                <div class="full" id="cfgPlanningExtra">
-                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
-                    <input id="cfgSchLabel" type="text" placeholder="Ej. Quincena 15" style="flex:1 1 120px;" />
-                    <input id="cfgSchExp" type="text" inputmode="decimal" placeholder="Ingreso $" style="width:95px;" />
-                    <input id="cfgSchRes" type="text" inputmode="decimal" placeholder="Apartar $" style="width:95px;" />
-                    <button type="button" class="small" onclick="cfgAddSchedule()">+ Tramo</button>
-                  </div>
-                  <div id="cfgScheduleList"></div>
+              </div>
+              <div id="cfgPlanningExtra">
+                <hr class="section-divider" />
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+                  <input id="cfgSchLabel" type="text" placeholder="Ej. Quincena 15" style="flex:1 1 120px;" />
+                  <input id="cfgSchExp" type="text" inputmode="decimal" placeholder="Ingreso $" style="width:95px;" />
+                  <input id="cfgSchRes" type="text" inputmode="decimal" placeholder="Apartar $" style="width:95px;" />
+                  <button type="button" class="small" onclick="cfgAddSchedule()">+ Tramo</button>
+                </div>
+                <div class="order-group-card">
+                  <div class="order-group-head"><span>Tramos configurados</span></div>
+                  <div class="order-group-list" id="cfgScheduleList"></div>
                 </div>
               </div>
             </div>
 
             <!-- Subtab Biometría -->
             <div id="cfg-sub-biometric" class="cfg-subpane" style="display:none;">
-              <div class="subtitle" style="margin-bottom:10px;">
-                Opcional: activa la <strong>huella dactilar, Face ID o PIN de tu teléfono</strong> para iniciar sesión sin escribir tu clave cada vez.
+              <div id="cfgBioConfiguredRow" class="status-row" style="display:none; margin-bottom:12px;">
+                <span style="font-size:0.86rem;"><span class="ok" style="font-weight:700;">✓ Huella / Face ID activa</span> (<span id="cfgBioCountLabel">1</span> dispositivo)</span>
+                <button type="button" id="cfgBioAddToggleBtn" class="small secondary" onclick="toggleBioSetupWrap()">+ Otro dispositivo</button>
               </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-                <input id="cfgBioLabel" type="text" placeholder="Nombre del dispositivo (ej. Mi Teléfono)" style="flex:1 1 200px;" />
-                <button type="button" onclick="registerBiometricPasskey()">Activar Huella / Face ID</button>
+              <div id="cfgBioSetupWrap">
+                <div class="subtitle" style="margin-bottom:10px;">
+                  Activa tu huella o Face ID aquí mientras estás logueado para entrar luego sin escribir clave.
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                  <input id="cfgBioLabel" type="text" placeholder="Nombre del dispositivo (ej. Mi Samsung)" style="flex:1 1 200px;" />
+                  <button type="button" onclick="registerBiometricPasskey()">Activar Huella / Face ID</button>
+                  <button type="button" id="cfgBioCancelAddBtn" class="small secondary" style="display:none;" onclick="toggleBioSetupWrap(false)">Cerrar</button>
+                </div>
               </div>
-              <div id="cfgBiometricHint" class="subtitle" style="font-size:0.78rem; margin-bottom:10px;"></div>
-              <div id="cfgPasskeysList"></div>
+              <div id="cfgBiometricHint" class="subtitle" style="font-size:0.78rem; margin-bottom:8px;"></div>
+              <hr class="section-divider" />
+              <div class="order-group-card">
+                <div class="order-group-head"><span>Dispositivos activados</span></div>
+                <div class="order-group-list" id="cfgPasskeysList"></div>
+              </div>
             </div>
           </div>
         </section>

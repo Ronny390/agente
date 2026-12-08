@@ -4,12 +4,21 @@
  * nunca dentro de un modelo de IA.
  */
 
+const BANK_FEE_CATEGORY = 'Comisiones Bancarias';
+
+const DEFAULT_PAGO_MOVIL_CONFIG = {
+  ratePct: 0.3,
+  minFeeBs: 14,
+  sameBankFree: false
+};
+
 const CATEGORIES = [
   'Casa',
   'Moto / Gasolina',
   'Comida',
   'Otros / Antojos',
   'Personal / Salidas',
+  'Comisiones Bancarias',
   'Cuotas Cashea',
   'Capital Emprendimiento',
   'Préstamos dados',
@@ -25,6 +34,7 @@ const STARTER_CATEGORIES = [
   'Salud',
   'Ocio / Antojos',
   'Mascota',
+  'Comisiones Bancarias',
   'Créditos / Cuotas',
   'Capital Emprendimiento',
   'Préstamos dados',
@@ -157,6 +167,7 @@ function createDefaultLedger(options = {}) {
       creditLabel: String(options.creditLabel || 'Créditos / Cashea').trim() || 'Créditos / Cashea',
       businessEnabled: options.businessEnabled !== undefined ? Boolean(options.businessEnabled) : true
     },
+    pagoMovilConfig: cloneState(DEFAULT_PAGO_MOVIL_CONFIG),
     houseReservedUsd: 0,
     businessConfig: {
       name: String(options.businessName || 'Emprendimiento').trim() || 'Emprendimiento',
@@ -223,6 +234,17 @@ function normalizeLedger(state) {
     next.modulesConfig.creditsEnabled = next.modulesConfig.creditsEnabled !== false;
     next.modulesConfig.creditLabel = String(next.modulesConfig.creditLabel || 'Créditos / Cashea').trim() || 'Créditos / Cashea';
     next.modulesConfig.businessEnabled = next.modulesConfig.businessEnabled !== false;
+  }
+  if (!next.pagoMovilConfig || typeof next.pagoMovilConfig !== 'object') {
+    next.pagoMovilConfig = cloneState(DEFAULT_PAGO_MOVIL_CONFIG);
+  } else {
+    const pct = Number(next.pagoMovilConfig.ratePct);
+    const minBs = Number(next.pagoMovilConfig.minFeeBs);
+    next.pagoMovilConfig = {
+      ratePct: Number.isFinite(pct) && pct >= 0 ? round2(pct) : DEFAULT_PAGO_MOVIL_CONFIG.ratePct,
+      minFeeBs: Number.isFinite(minBs) && minBs >= 0 ? round2(minBs) : DEFAULT_PAGO_MOVIL_CONFIG.minFeeBs,
+      sameBankFree: Boolean(next.pagoMovilConfig.sameBankFree)
+    };
   }
   return next;
 }
@@ -577,6 +599,67 @@ function setModulesConfig(state, { creditsEnabled, creditLabel, businessEnabled 
   return next;
 }
 
+function setPagoMovilConfig(state, { ratePct, minFeeBs, sameBankFree } = {}) {
+  const next = normalizeLedger(state);
+  if (ratePct !== undefined && ratePct !== null && String(ratePct).trim() !== '') {
+    const pct = parseMoney(ratePct);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 10) {
+      const err = new Error('El porcentaje de comisión debe estar entre 0 y 10%.');
+      err.code = 'INVALID_AMOUNT';
+      throw err;
+    }
+    next.pagoMovilConfig.ratePct = round2(pct);
+  }
+  if (minFeeBs !== undefined && minFeeBs !== null && String(minFeeBs).trim() !== '') {
+    const minVal = parseMoney(minFeeBs);
+    if (!Number.isFinite(minVal) || minVal < 0) {
+      const err = new Error('La comisión mínima en Bs debe ser mayor o igual a 0.');
+      err.code = 'INVALID_AMOUNT';
+      throw err;
+    }
+    next.pagoMovilConfig.minFeeBs = round2(minVal);
+  }
+  if (sameBankFree !== undefined) {
+    next.pagoMovilConfig.sameBankFree = Boolean(sameBankFree);
+  }
+  return next;
+}
+
+/**
+ * Calcula la comisión determinista de Pago Móvil (tarifario BCV por defecto: 0,30%, mín. 14 Bs).
+ */
+function calculatePagoMovilFee(state, {
+  amountBs,
+  accountId,
+  isSameBank = false,
+  explicitFeeBs = null,
+  waiveFee = false
+} = {}) {
+  if (waiveFee) return 0;
+  const next = normalizeLedger(state);
+  if (accountId) {
+    const account = findAccount(next, accountId);
+    if (account.currency !== 'Bs') return 0;
+  }
+  const cfg = next.pagoMovilConfig || DEFAULT_PAGO_MOVIL_CONFIG;
+  if (isSameBank && cfg.sameBankFree) return 0;
+
+  if (explicitFeeBs !== null && explicitFeeBs !== undefined && String(explicitFeeBs).trim() !== '') {
+    const parsed = parseMoney(explicitFeeBs);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      const err = new Error('La comisión bancaria debe ser un monto válido mayor o igual a 0.');
+      err.code = 'INVALID_AMOUNT';
+      throw err;
+    }
+    return round2(parsed);
+  }
+
+  const baseBs = Number(amountBs);
+  if (!Number.isFinite(baseBs) || baseBs <= 0) return 0;
+  const pctFee = round2((baseBs * Number(cfg.ratePct || 0)) / 100);
+  return round2(Math.max(pctFee, Number(cfg.minFeeBs || 0)));
+}
+
 /**
  * Establece o ajusta el saldo inicial de una cuenta (ej. al arrancar la app).
  */
@@ -771,7 +854,12 @@ function recordExpense(state, payload) {
     description,
     rateType = 'bcv',
     date,
-    plannedExpenseId = null
+    plannedExpenseId = null,
+    isPagoMovil = false,
+    isSameBank = false,
+    explicitFeeBs = null,
+    feeBs = null,
+    waiveFee = false
   } = payload;
 
   if (!description || !String(description).trim()) {
@@ -792,7 +880,31 @@ function recordExpense(state, payload) {
     rateType
   });
 
-  debitAccount(account, conv.amountAccount);
+  const rawFeeOverride = explicitFeeBs !== undefined && explicitFeeBs !== null ? explicitFeeBs : feeBs;
+  const resolvedFeeBs = (isPagoMovil && !waiveFee && account.currency === 'Bs')
+    ? calculatePagoMovilFee(next, {
+        amountBs: conv.amountAccount,
+        accountId: account.id,
+        isSameBank: Boolean(isSameBank),
+        explicitFeeBs: rawFeeOverride,
+        waiveFee: Boolean(waiveFee)
+      })
+    : 0;
+
+  let feeConv = null;
+  if (resolvedFeeBs > 0) {
+    feeConv = resolveCurrencyConversion({
+      amount: resolvedFeeBs,
+      inputCurrency: 'Bs',
+      accountCurrency: account.currency,
+      bcvRate: next.bcvRate,
+      parallelRate: next.parallelRate,
+      rateType
+    });
+    debitAccount(account, round2(conv.amountAccount + feeConv.amountAccount));
+  } else {
+    debitAccount(account, conv.amountAccount);
+  }
 
   let houseDeductedUsd = 0;
   const reserveLabel = (next.planningConfig && next.planningConfig.reserveLabel) || 'Casa';
@@ -809,10 +921,43 @@ function recordExpense(state, payload) {
     }
   }
 
+  const txDate = date || todayISO();
+  const cleanDesc = String(description).trim();
+  const mainTxId = createId('tx');
+  const feeTxId = feeConv ? createId('tx') : null;
+  const nowIso = new Date().toISOString();
+
+  if (feeConv) {
+    if (!next.categories.some(c => c.toLowerCase() === BANK_FEE_CATEGORY.toLowerCase())) {
+      next.categories.push(BANK_FEE_CATEGORY);
+    }
+    next.transactions.unshift({
+      id: feeTxId,
+      type: 'expense',
+      date: txDate,
+      accountId: account.id,
+      accountName: account.name,
+      currency: account.currency,
+      inputCurrency: 'Bs',
+      amountAccount: -feeConv.amountAccount,
+      amountUsd: feeConv.amountUsd,
+      amountBs: feeConv.amountBs,
+      ...buildTxRateSnapshot(feeConv),
+      category: BANK_FEE_CATEGORY,
+      description: `Comisión Pago Móvil (${cleanDesc})`,
+      meta: {
+        houseDeductedUsd: 0,
+        isBankFee: true,
+        parentTxId: mainTxId
+      },
+      createdAt: nowIso
+    });
+  }
+
   next.transactions.unshift({
-    id: createId('tx'),
+    id: mainTxId,
     type: 'expense',
-    date: date || todayISO(),
+    date: txDate,
     accountId: account.id,
     accountName: account.name,
     currency: account.currency,
@@ -822,9 +967,15 @@ function recordExpense(state, payload) {
     amountBs: conv.amountBs,
     ...buildTxRateSnapshot(conv),
     category,
-    description: String(description).trim(),
-    meta: { houseDeductedUsd },
-    createdAt: new Date().toISOString()
+    description: cleanDesc,
+    meta: {
+      houseDeductedUsd,
+      pagoMovil: Boolean(isPagoMovil),
+      isSameBank: Boolean(isSameBank),
+      feeTxId,
+      feeBs: feeConv ? feeConv.amountBs : 0
+    },
+    createdAt: nowIso
   });
 
   return next;
@@ -1562,6 +1713,7 @@ function getFinancialSummary(state, referenceDate = null) {
     paySchedule: cloneState(state.paySchedule),
     planningConfig: cloneState(state.planningConfig),
     modulesConfig: cloneState(state.modulesConfig),
+    pagoMovilConfig: cloneState(state.pagoMovilConfig),
     businessConfig: cloneState(state.businessConfig),
     chpa: cloneState(state.chpa)
   };
@@ -1753,7 +1905,16 @@ function deleteTransaction(state, transactionId) {
   }
 
   const account = findAccount(next, tx.accountId);
-  const reversedBalance = round2(account.balance - Number(tx.amountAccount || 0));
+  let totalDelta = -Number(tx.amountAccount || 0);
+  const linkedFeeId = tx.type === 'expense' && tx.meta && tx.meta.feeTxId ? tx.meta.feeTxId : null;
+  const linkedFeeTx = linkedFeeId
+    ? next.transactions.find(t => t.id === linkedFeeId && t.accountId === tx.accountId)
+    : null;
+  if (linkedFeeTx) {
+    totalDelta = round2(totalDelta - Number(linkedFeeTx.amountAccount || 0));
+  }
+
+  const reversedBalance = round2(account.balance + totalDelta);
   if (reversedBalance < 0) {
     const err = new Error(
       `No se puede anular este movimiento porque ${account.name} quedaría con saldo negativo (${reversedBalance} ${account.currency}).`
@@ -1770,6 +1931,14 @@ function deleteTransaction(state, transactionId) {
 
   if (tx.type === 'expense' && tx.meta && tx.meta.houseDeductedUsd > 0) {
     next.houseReservedUsd = round2(next.houseReservedUsd + tx.meta.houseDeductedUsd);
+  }
+
+  if (tx.type === 'expense' && tx.meta && tx.meta.parentTxId) {
+    const parentTx = next.transactions.find(t => t.id === tx.meta.parentTxId);
+    if (parentTx && parentTx.meta) {
+      parentTx.meta.feeTxId = null;
+      parentTx.meta.feeBs = 0;
+    }
   }
 
   if ((tx.type === 'income' || tx.type === 'chpa_income') && tx.meta) {
@@ -1795,6 +1964,10 @@ function deleteTransaction(state, transactionId) {
   }
 
   next.transactions.splice(idx, 1);
+  if (linkedFeeTx) {
+    const feeIdx = next.transactions.findIndex(t => t.id === linkedFeeTx.id);
+    if (feeIdx !== -1) next.transactions.splice(feeIdx, 1);
+  }
   return next;
 }
 
@@ -1932,6 +2105,8 @@ function getDashboardCharts(state, referenceDate = null) {
 }
 
 module.exports = {
+  BANK_FEE_CATEGORY,
+  DEFAULT_PAGO_MOVIL_CONFIG,
   CATEGORIES,
   STARTER_CATEGORIES,
   DEFAULT_PAY_SCHEDULE,
@@ -1953,6 +2128,8 @@ module.exports = {
   addPayScheduleItem,
   removePayScheduleItem,
   setModulesConfig,
+  setPagoMovilConfig,
+  calculatePagoMovilFee,
   setAccountInitialBalance,
   reconcileAccount,
   deleteTransaction,

@@ -628,4 +628,68 @@ test('Modo general starter: cuentas, categorias, planificacion opcional y Krece/
   assert.strictEqual(state.modulesConfig.creditLabel, 'Mis Créditos');
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/18).`);
+test('Comisión Pago Móvil (norma BCV 0,30%, mín. 14 Bs), categoría Comisiones Bancarias y reverso ligado', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'bdv_bs', balance: 20000 });
+
+  // 1) Monto bajo (1.000 Bs -> 0,30% = 3 Bs -> aplica mínimo 14 Bs)
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 1000,
+    inputCurrency: 'Bs',
+    category: 'Comida',
+    description: 'Almuerzo Pago Móvil',
+    date: '2026-12-08',
+    isPagoMovil: true
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 18986);
+  assert.strictEqual(state.transactions.length, 3); // 1 balance_adjustment + 1 main + 1 fee
+  const mainLow = state.transactions[0];
+  const feeLow = state.transactions[1];
+  assert.strictEqual(mainLow.amountBs, 1000);
+  assert.strictEqual(feeLow.category, 'Comisiones Bancarias');
+  assert.strictEqual(feeLow.amountBs, 14);
+  assert.strictEqual(mainLow.meta.feeTxId, feeLow.id);
+  assert.strictEqual(feeLow.meta.parentTxId, mainLow.id);
+
+  // Anular el gasto principal revierte también su comisión ligada
+  state = engine.deleteTransaction(state, mainLow.id);
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 20000);
+  assert.strictEqual(state.transactions.length, 1);
+
+  // 2) Monto alto (10.000 Bs -> 0,30% = 30 Bs > 14 Bs)
+  state = engine.recordExpense(state, {
+    accountId: 'bdv_bs',
+    amount: 10000,
+    inputCurrency: 'Bs',
+    category: 'Casa',
+    description: 'Compra grande PM',
+    date: '2026-12-08',
+    isPagoMovil: true,
+    isSameBank: true
+  });
+  // Por defecto norma BCV cobra también mismo banco
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 9970);
+  assert.strictEqual(state.transactions[1].amountBs, 30);
+
+  // 3) Bloquea atómicamente si alcanza para el gasto pero no para monto + comisión
+  assert.throws(
+    () => engine.recordExpense(state, {
+      accountId: 'bdv_bs',
+      amount: 9970,
+      inputCurrency: 'Bs',
+      category: 'Comida',
+      description: 'Sin saldo para comisión',
+      isPagoMovil: true
+    }),
+    (err) => err.code === 'INSUFFICIENT_FUNDS'
+  );
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 9970);
+
+  // 4) Configuración opcional de mismo banco = 0 Bs
+  state = engine.setPagoMovilConfig(state, { sameBankFree: true });
+  assert.strictEqual(engine.calculatePagoMovilFee(state, { amountBs: 5000, accountId: 'bdv_bs', isSameBank: true }), 0);
+  assert.strictEqual(engine.calculatePagoMovilFee(state, { amountBs: 10000, accountId: 'bdv_bs', isSameBank: false }), 30);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/19).`);

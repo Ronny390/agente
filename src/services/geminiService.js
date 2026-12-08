@@ -269,12 +269,17 @@ function normalizeGeminiDraft(raw, userContext = null) {
       const amt = parseMoney(entry && entry.amount);
       if (!Number.isFinite(amt) || amt <= 0) continue;
       const acc = normalizeAccountId((entry && (entry.accountId || entry.account)) || fallbackAcc, allowedAccounts);
+      const rawFee = entry && (entry.feeBs ?? entry.explicitFeeBs ?? raw.feeBs);
+      const parsedFee = (rawFee !== undefined && rawFee !== null && String(rawFee).trim() !== '') ? parseMoney(rawFee) : null;
       items.push({
         amount: amt,
         inputCurrency: normalizeCurrency((entry && (entry.currency || entry.inputCurrency)) || raw.currency, acc),
         accountId: acc,
         description: String((entry && entry.description) || raw.description || 'Movimiento').trim(),
-        date: normalizeDateISO((entry && entry.date) || fallbackDate) || fallbackDate
+        date: normalizeDateISO((entry && entry.date) || fallbackDate) || fallbackDate,
+        isPagoMovil: Boolean(entry && (entry.isPagoMovil !== undefined ? entry.isPagoMovil : raw.isPagoMovil)),
+        isSameBank: typeof (entry && entry.isSameBank) === 'boolean' ? entry.isSameBank : (typeof raw.isSameBank === 'boolean' ? raw.isSameBank : null),
+        explicitFeeBs: Number.isFinite(parsedFee) && parsedFee >= 0 ? Math.round((parsedFee + Number.EPSILON) * 100) / 100 : null
       });
     }
     if (items.length === 0) {
@@ -311,6 +316,8 @@ function normalizeGeminiDraft(raw, userContext = null) {
   }
 
   if (action === 'expense') {
+    const rawFee = raw.feeBs ?? raw.explicitFeeBs;
+    const parsedFee = (rawFee !== undefined && rawFee !== null && String(rawFee).trim() !== '') ? parseMoney(rawFee) : null;
     return {
       action: 'expense',
       accountId,
@@ -318,7 +325,10 @@ function normalizeGeminiDraft(raw, userContext = null) {
       inputCurrency: currency,
       category: normalizeCategory(raw.category, allowedCategories),
       description,
-      date
+      date,
+      isPagoMovil: Boolean(raw.isPagoMovil),
+      isSameBank: typeof raw.isSameBank === 'boolean' ? raw.isSameBank : null,
+      explicitFeeBs: Number.isFinite(parsedFee) && parsedFee >= 0 ? Math.round((parsedFee + Number.EPSILON) * 100) / 100 : null
     };
   }
 
@@ -406,7 +416,7 @@ function buildSystemPrompt(userContext = null) {
     '',
     'Si recibes una foto/capture de Pago Móvil, historial bancario, Cashea/Krece o factura:',
     '- Si la foto es de la app **Cashea** o **Krece** ("Tus pagos", lista de tiendas con "Cuota X de Y", fechas tipo "2 de diciembre" y montos en $): NUNCA devuelvas query; devuelve action: "add_cashea" con TODAS las tiendas/cuotas visibles en "debts": [{"description":"Tienda","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}, ...]. Convierte fechas sin año ("2 de diciembre") usando el año actual o siguiente según la fecha de hoy.',
-    '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / débito / factura de compra -> action: "expense".',
+    '- Si dice Pago Móvil enviado / pagaste / transferencia realizada / débito / factura de compra -> action: "expense". Si es un Pago Móvil enviado (o el usuario menciona "pago móvil" / "pagomovil"), pon "isPagoMovil": true. Si además la foto muestra explícitamente una línea de "Comisión" en Bs (ej. Comisión Bs 14,00), pon su número exacto en "feeBs"; si no aparece impresa en la foto, pon "feeBs": null (nunca calcules la comisión). Si ves banco origen y destino iguales, pon "isSameBank": true; si son distintos, false; si no está claro, null.',
     '- Si dice Pago Móvil recibido / transferencia recibida / abono / Pago de nómina / crédito / monto en verde (+) -> action: "income".',
     '- Si la imagen o el mensaje tiene VARIOS movimientos o varios montos (ej. 3 líneas de "Pago de nómina" o varios montos listados): usa action: "batch" con "items": [ ... ] incluyendo TODOS los movimientos válidos.',
     '- Si el usuario escribe solo monto(s) y cuenta SIN decir si fue ingreso o gasto (ej. "27.173,23 Banco de venezuela"): usa action: "ambiguous_movement" con "items": [{"amount":27173.23,"currency":"Bs","accountId":"bdv_bs","description":"Movimiento"}] (el bot le preguntará con botones si fue Ingreso o Gasto).',
@@ -414,7 +424,7 @@ function buildSystemPrompt(userContext = null) {
     '- Si en la imagen no está claro cuál de tus bancos propios se usó, pon accountId: null para que el usuario elija con botones.',
     '',
     'Devuelve ÚNICAMENTE un JSON válido con uno de estos formatos:',
-    `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Compra supermercado","date":"${today}"}`,
+    `1) Gasto: {"action":"expense","amount":1200,"currency":"Bs","accountId":"bdv_bs","category":"Comida","description":"Compra supermercado","date":"${today}","isPagoMovil":false,"isSameBank":null,"feeBs":null}`,
     `2) Ingreso: {"action":"income","amount":150,"currency":"USD","accountId":"bdv_bs","description":"Pago quincena","isChpaReturn":false,"payScheduleId":null,"date":"${today}"}`,
     `   (si menciona venta o retorno de su negocio "${bizName}", pon isChpaReturn:true)`,
     `3) Varios movimientos a la vez: {"action":"batch","accountId":"bdv_bs","date":"${today}","items":[{"action":"income","amount":34046.47,"currency":"Bs","description":"Pago de nómina"},{"action":"income","amount":59.61,"currency":"Bs","description":"Pago de nómina"}]}`,

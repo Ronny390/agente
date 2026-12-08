@@ -53,7 +53,53 @@ function resolveAccountLabel(accountId, accounts = null) {
   return ACCOUNT_LABELS[accountId] || accountId;
 }
 
-function formatDraftPreview(draft, accounts = null) {
+function resolveAccountCurrency(accountId, accounts = null) {
+  if (!accountId) return null;
+  if (Array.isArray(accounts)) {
+    const found = accounts.find(a => a.id === accountId);
+    if (found) return found.currency;
+  }
+  return (accountId === 'efectivo_usd' || accountId === 'binance_usd' || String(accountId).endsWith('_usd')) ? 'USD' : 'Bs';
+}
+
+function resolveExpenseFeeBs(item, state) {
+  if (!item || !item.isPagoMovil || item.waiveFee) return 0;
+  const accounts = state && state.accounts ? state.accounts : null;
+  const accId = item.accountId;
+  if (accId && resolveAccountCurrency(accId, accounts) !== 'Bs') return 0;
+  const cur = item.inputCurrency || (accId ? resolveAccountCurrency(accId, accounts) : 'Bs');
+  let amountBs = Number(item.amount || 0);
+  if (cur === 'USD') {
+    const bcv = Number(state && state.bcvRate || 0);
+    if (!(bcv > 0)) return 0;
+    amountBs = engine.round2(amountBs * bcv);
+  }
+  return engine.calculatePagoMovilFee(state || {}, {
+    amountBs,
+    accountId: accId || undefined,
+    isSameBank: Boolean(item.isSameBank),
+    explicitFeeBs: item.explicitFeeBs,
+    waiveFee: Boolean(item.waiveFee)
+  });
+}
+
+function isPagoMovilFeeActiveOnDraft(draft, accounts = null) {
+  if (!draft) return false;
+  if (draft.action === 'expense') {
+    const accCur = resolveAccountCurrency(draft.accountId, accounts);
+    return accCur === 'Bs' && Boolean(draft.isPagoMovil) && !draft.waiveFee;
+  }
+  if (draft.action === 'batch' && Array.isArray(draft.items)) {
+    return draft.items.some(it => {
+      if (it.action !== 'expense') return false;
+      const accCur = resolveAccountCurrency(it.accountId || draft.accountId, accounts);
+      return accCur === 'Bs' && Boolean(it.isPagoMovil) && !it.waiveFee;
+    });
+  }
+  return false;
+}
+
+function formatDraftPreview(draft, accounts = null, state = null) {
   const f = engine.formatMoneyVE;
   const accLabel = resolveAccountLabel(draft.accountId, accounts);
   const bizLabel = draft.businessName || 'Emprendimiento';
@@ -144,6 +190,13 @@ function formatDraftPreview(draft, accounts = null) {
     if (totalParts.length > 0) {
       lines.push(`• Total: ${totalParts.join(' + ')}`);
     }
+    const batchFeeTotal = items.reduce((sum, it) => {
+      if (it.action !== 'expense') return sum;
+      return engine.round2(sum + resolveExpenseFeeBs({ ...it, accountId: it.accountId || draft.accountId }, state));
+    }, 0);
+    if (batchFeeTotal > 0) {
+      lines.push(`• 📲 Comisión Pago Móvil: *${f(batchFeeTotal)} Bs*`);
+    }
     lines.push(`• Cuenta: *${accLabel}*`);
     if (draft.date) lines.push(`• Fecha: *${formatDateDisplay(draft.date)}*`);
     lines.push('');
@@ -170,6 +223,24 @@ function formatDraftPreview(draft, accounts = null) {
   }
   if (draft.action === 'expense') {
     lines.push(`• Categoría: ${escapeMd(draft.category)}`);
+    const accCur = resolveAccountCurrency(draft.accountId, accounts);
+    if (draft.isPagoMovil) {
+      if (draft.waiveFee) {
+        lines.push('• 📲 Pago Móvil: *Sin comisión (0,00 Bs)*');
+      } else if (!draft.accountId || accCur === 'Bs') {
+        const feeBs = resolveExpenseFeeBs(draft, state);
+        const cfg = (state && state.pagoMovilConfig) || engine.DEFAULT_PAGO_MOVIL_CONFIG;
+        if (feeBs > 0) {
+          lines.push(`• 📲 Pago Móvil: *Sí* (comisión BCV ${f(cfg.ratePct)}%, mín. ${f(cfg.minFeeBs)} Bs)`);
+          lines.push(`• Comisión bancaria: *${f(feeBs)} Bs*`);
+          if (cur === 'Bs') {
+            lines.push(`• Total a descontar: *${f(engine.round2(Number(draft.amount) + feeBs))} Bs*`);
+          }
+        } else {
+          lines.push('• 📲 Pago Móvil: *Sí* (sin comisión aplicable)');
+        }
+      }
+    }
   }
   if (draft.action === 'income' && draft.payScheduleId) {
     const tramoLabels = {
@@ -262,6 +333,18 @@ function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) 
       { text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }
     ]
   ];
+
+  const hasBsExpense = (
+    (draft.action === 'expense' && resolveAccountCurrency(draft.accountId, accounts) === 'Bs') ||
+    (draft.action === 'batch' && Array.isArray(draft.items) && draft.items.some(it => it.action === 'expense' && resolveAccountCurrency(it.accountId || draft.accountId, accounts) === 'Bs'))
+  );
+  if (hasBsExpense) {
+    const feeOn = isPagoMovilFeeActiveOnDraft(draft, accounts);
+    rows.push([{
+      text: feeOn ? '💸 Quitar comisión (0 Bs)' : '📲 Marcar Pago Móvil (+comisión)',
+      callback_data: `draft:toggle_pm_fee:${draft.id}`
+    }]);
+  }
 
   if (draftRequiresAccount(draft.action)) {
     rows.push([{ text: '🔄 Cambiar cuenta', callback_data: `draft:pick_account:${draft.id}` }]);
@@ -361,12 +444,19 @@ function executeDraftAction(state, draft) {
       inputCurrency: draft.inputCurrency || undefined,
       category: draft.category,
       description: draft.description,
-      date: draft.date || undefined
+      date: draft.date || undefined,
+      isPagoMovil: Boolean(draft.isPagoMovil),
+      isSameBank: Boolean(draft.isSameBank),
+      explicitFeeBs: draft.explicitFeeBs,
+      waiveFee: Boolean(draft.waiveFee)
     });
+    const recordedMain = next.transactions[0];
+    const recordedFeeBs = recordedMain && recordedMain.meta ? Number(recordedMain.meta.feeBs || 0) : 0;
+    const feeLine = recordedFeeBs > 0 ? `\n📲 Comisión Pago Móvil (${engine.BANK_FEE_CATEGORY}): *${f(recordedFeeBs)} Bs*` : '';
     const summary = engine.getFinancialSummary(next);
     return {
       next,
-      message: `✅ Gasto registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
+      message: `✅ Gasto registrado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).${feeLine}\nDisponible libre real: *$${f(summary.realAvailableUsd)}*.`
     };
   }
 
@@ -542,7 +632,7 @@ async function handleGeminiIntent({
   };
 
   await storage.saveDraftAsync(draft, localLedgerPath);
-  const text = formatDraftPreview(draft, state.accounts);
+  const text = formatDraftPreview(draft, state.accounts, state);
   const replyMarkup = buildDraftKeyboard(draft, false, state.accounts);
   const sent = await sendMessage(botToken, chatId, text, { replyMarkup });
   return { ignored: false, sent, reply: text, draft };
@@ -608,7 +698,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
   let tenantAccounts = null;
   let loadedState = null;
-  if (multiTenant || action === 'confirm') {
+  if ((multiTenant || action !== 'cancel') && typeof activeStorage.loadLedgerAsync === 'function') {
     loadedState = await activeStorage.loadLedgerAsync(localLedgerPath);
     tenantAccounts = loadedState && loadedState.accounts ? loadedState.accounts : null;
   }
@@ -622,7 +712,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
   if (action === 'pick_account') {
     await deps.answerCallbackQuery(botToken, callbackQuery.id);
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
       replyMarkup: buildDraftKeyboard(draft, true, tenantAccounts)
     });
     return { ignored: false };
@@ -630,10 +720,39 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
   if (action === 'back') {
     await deps.answerCallbackQuery(botToken, callbackQuery.id);
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
       replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
     });
     return { ignored: false };
+  }
+
+  if (action === 'toggle_pm_fee') {
+    const currentlyActive = isPagoMovilFeeActiveOnDraft(draft, tenantAccounts);
+    if (draft.action === 'expense') {
+      if (currentlyActive) {
+        draft.waiveFee = true;
+      } else {
+        draft.isPagoMovil = true;
+        draft.waiveFee = false;
+      }
+    } else if (draft.action === 'batch' && Array.isArray(draft.items)) {
+      draft.items = draft.items.map(it => {
+        if (it.action !== 'expense') return it;
+        return currentlyActive
+          ? { ...it, waiveFee: true }
+          : { ...it, isPagoMovil: true, waiveFee: false };
+      });
+    }
+    await activeStorage.saveDraftAsync(draft, localLedgerPath);
+    await deps.answerCallbackQuery(
+      botToken,
+      callbackQuery.id,
+      currentlyActive ? 'Comisión quitada (0 Bs)' : 'Marcado como Pago Móvil'
+    );
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
+      replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
+    });
+    return { ignored: false, draft };
   }
 
   if (action === 'set_type') {
@@ -647,9 +766,14 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
       accountId: it.accountId || draft.accountId || null,
       amount: it.amount,
       inputCurrency: it.inputCurrency || (extra === 'income' ? 'Bs' : undefined),
-      category: extra === 'expense' ? ((tenantAccounts && loadedState.categories && loadedState.categories[0]) || 'Personal / Salidas') : undefined,
+      category: extra === 'expense' ? ((tenantAccounts && loadedState && loadedState.categories && loadedState.categories[0]) || 'Personal / Salidas') : undefined,
       description: it.description || (extra === 'income' ? 'Ingreso' : 'Gasto'),
-      date: it.date || draft.date
+      date: it.date || draft.date,
+      ...(extra === 'expense' ? {
+        isPagoMovil: Boolean(it.isPagoMovil),
+        isSameBank: typeof it.isSameBank === 'boolean' ? it.isSameBank : null,
+        explicitFeeBs: it.explicitFeeBs !== undefined ? it.explicitFeeBs : null
+      } : {})
     }));
     let updatedDraft;
     if (converted.length === 1) {
@@ -676,7 +800,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
     }
     await activeStorage.saveDraftAsync(updatedDraft, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, extra === 'income' ? 'Marcado como ingreso' : 'Marcado como gasto');
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(updatedDraft, tenantAccounts), {
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(updatedDraft, tenantAccounts, loadedState), {
       replyMarkup: buildDraftKeyboard(updatedDraft, false, tenantAccounts)
     });
     return { ignored: false, draft: updatedDraft };
@@ -703,7 +827,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
     }
     await activeStorage.saveDraftAsync(draft, localLedgerPath);
     await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Cuenta actualizada');
-    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
       replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
     });
     return { ignored: false, draft };
@@ -712,7 +836,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   if (action === 'confirm') {
     if (draftRequiresAccount(draft.action) && !draft.accountId) {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Primero elige una cuenta');
-      await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts), {
+      await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
         replyMarkup: buildDraftKeyboard(draft, true, tenantAccounts)
       });
       return { ignored: false };
@@ -744,7 +868,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
         botToken,
         chatId,
         messageId,
-        `${formatDraftPreview(draft, tenantAccounts)}\n\n⚠️ *No se pudo registrar:* ${escapeMd(err.message)}`,
+        `${formatDraftPreview(draft, tenantAccounts, state)}\n\n⚠️ *No se pudo registrar:* ${escapeMd(err.message)}`,
         { replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts) }
       );
       return { ignored: false, error: err.message };

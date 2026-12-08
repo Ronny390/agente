@@ -186,17 +186,22 @@ function renderConfigOrderLists() {
   host.innerHTML = sections.map(sec => {
     const list = orders[sec.key] || ORDER_DEFAULTS[sec.key];
     return `
-      <div style="margin-bottom:10px;">
-        <div style="font-size:0.78rem; font-weight:700; color:var(--muted); margin-bottom:4px;">${escHtml(sec.title)}</div>
-        ${list.map((id, i) => `
-          <div class="account-row" style="padding:5px 0;">
-            <span style="font-size:0.84rem;">${i + 1}. ${escHtml(ORDER_LABELS[id] || id)}</span>
-            <div style="display:flex; gap:4px;">
-              <button type="button" class="small secondary" onclick="moveOrderItem('${sec.key}','${id}',-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
-              <button type="button" class="small secondary" onclick="moveOrderItem('${sec.key}','${id}',1)" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
+      <div class="order-group-card">
+        <div class="order-group-head">
+          <span>${escHtml(sec.title)}</span>
+          <span class="order-group-count">${list.length} bloques</span>
+        </div>
+        <div class="order-group-list">
+          ${list.map((id, i) => `
+            <div class="account-row">
+              <span style="font-size:0.86rem;"><span class="order-num">${i + 1}</span>${escHtml(ORDER_LABELS[id] || id)}</span>
+              <div style="display:flex; gap:4px; flex-shrink:0;">
+                <button type="button" class="small secondary" onclick="moveOrderItem('${sec.key}','${id}',-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
+                <button type="button" class="small secondary" onclick="moveOrderItem('${sec.key}','${id}',1)" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
+              </div>
             </div>
-          </div>
-        `).join('')}
+          `).join('')}
+        </div>
       </div>
     `;
   }).join('');
@@ -355,7 +360,15 @@ function getStoredPin() {
   return localStorage.getItem(PIN_STORAGE_KEY) || '';
 }
 
+function hideBootSplash() {
+  const s = document.getElementById('appBootSplash');
+  if (s) s.style.display = 'none';
+}
+
 function showPinOverlay(errorMsg = '') {
+  hideBootSplash();
+  const mainEl = document.getElementById('mainAppContainer');
+  if (mainEl) mainEl.style.display = 'none';
   const overlay = document.getElementById('pinOverlay');
   const errEl = document.getElementById('pinError');
   overlay.style.display = 'flex';
@@ -401,7 +414,9 @@ async function unlockDashboard() {
     document.getElementById('lockBtn').style.display = 'inline-flex';
     hidePinOverlay();
     const stateData = await api('/api/state');
+    document.getElementById('mainAppContainer').style.display = 'flex';
     render(stateData);
+    openAppView('home');
   } catch (err) {
     showPinOverlay(err.message);
   }
@@ -540,6 +555,17 @@ function populateSelectors(accounts, categoriesList = CATEGORIES, paySchedule = 
   }
 }
 
+function calcPagoMovilPreviewFeeBs(baseBs, pmCfg, customFeeRaw) {
+  if (customFeeRaw !== undefined && customFeeRaw !== null && String(customFeeRaw).trim() !== '') {
+    const parsed = parseMoneyInput(customFeeRaw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round((parsed + Number.EPSILON) * 100) / 100;
+  }
+  const pct = Number((pmCfg && pmCfg.ratePct) !== undefined ? pmCfg.ratePct : 0.3);
+  const minBs = Number((pmCfg && pmCfg.minFeeBs) !== undefined ? pmCfg.minFeeBs : 14);
+  const pctFee = Math.round((((baseBs * pct) / 100) + Number.EPSILON) * 100) / 100;
+  return Math.round((Math.max(pctFee, minBs) + Number.EPSILON) * 100) / 100;
+}
+
 function updateConversionPreview() {
   if (!currentData) return;
   const bcvRate = currentData.summary.bcvRate || 0;
@@ -554,22 +580,50 @@ function updateConversionPreview() {
   const accId = document.getElementById('expAccount').value;
   const acc = currentData.summary.accounts.find(a => a.id === accId);
   const el = document.getElementById('expPreview');
+  const pmWrap = document.getElementById('expPagoMovilWrap');
+  const pmCheck = document.getElementById('expIsPagoMovil');
+  const pmLabel = document.getElementById('expPagoMovilLabel');
+  const customFeeWrap = document.getElementById('expCustomFeeWrap');
+  const customFeeInput = document.getElementById('expCustomFee');
+  const pmCfg = currentData.summary.pagoMovilConfig || { ratePct: 0.3, minFeeBs: 14, sameBankFree: false };
+
+  const showPm = Boolean(acc && acc.currency === 'Bs');
+  if (pmWrap) pmWrap.style.display = showPm ? 'block' : 'none';
+  if (!showPm && pmCheck) pmCheck.checked = false;
+  if (pmLabel) {
+    pmLabel.textContent = `Es Pago Móvil (comisión BCV ${fmtNum(pmCfg.ratePct)}%, mín. ${fmtNum(pmCfg.minFeeBs)} Bs)`;
+  }
+  const isPm = Boolean(showPm && pmCheck && pmCheck.checked);
+  if (customFeeWrap) customFeeWrap.style.display = isPm ? 'flex' : 'none';
+
   if (!amount || amount <= 0 || !acc) { el.textContent = ''; return; }
+
+  let baseAccountAmount = amount;
+  let baseLine = '';
   if (currency === 'USD' && acc.currency === 'Bs') {
     if (activeRate <= 0) {
       el.textContent = `Define la tasa ${rateLabel} primero para convertir $ a Bs.`;
       return;
     }
-    const bsOut = amount * activeRate;
-    const parInfo = parallelRate > 0 && rateType === 'bcv' ? ` (≈ $${fmtNum(bsOut / parallelRate)} paral.)` : '';
-    el.textContent = `Al cambio ${rateLabel} (${fmtNum(activeRate)}): se descontarán ${fmtNum(bsOut)} Bs de ${acc.name}${parInfo}.`;
+    baseAccountAmount = Math.round(((amount * activeRate) + Number.EPSILON) * 100) / 100;
+    const parInfo = parallelRate > 0 && rateType === 'bcv' ? ` (≈ $${fmtNum(baseAccountAmount / parallelRate)} paral.)` : '';
+    baseLine = `Al cambio ${rateLabel} (${fmtNum(activeRate)}): se descontarán ${fmtNum(baseAccountAmount)} Bs de ${acc.name}${parInfo}.`;
   } else if (currency === 'Bs' && acc.currency === 'USD') {
     el.textContent = activeRate > 0
       ? `Al cambio ${rateLabel} (${fmtNum(activeRate)}): equivale a $${fmtNum(amount / activeRate)} de ${acc.name}.`
       : `Define la tasa ${rateLabel} primero para convertir Bs a $.`;
+    return;
   } else {
-    el.textContent = `Pago directo: ${fmtNum(amount)} ${acc.currency} en ${acc.name}.`;
+    baseLine = `Pago directo: ${fmtNum(amount)} ${acc.currency} en ${acc.name}.`;
   }
+
+  if (isPm && acc.currency === 'Bs') {
+    const feeBs = calcPagoMovilPreviewFeeBs(baseAccountAmount, pmCfg, customFeeInput ? customFeeInput.value : '');
+    const totalBs = Math.round(((baseAccountAmount + feeBs) + Number.EPSILON) * 100) / 100;
+    el.textContent = `${baseLine} + Comisión Pago Móvil: ${fmtNum(feeBs)} Bs (Comisiones Bancarias) → Total: ${fmtNum(totalBs)} Bs.`;
+    return;
+  }
+  el.textContent = baseLine;
 }
 
 function calcMonthlyPace(goal) {
@@ -800,6 +854,7 @@ function render(data) {
   renderFixedAndProjection(data);
   renderCharts(data.charts);
   renderConfigPanel(data);
+  updateConversionPreview();
   applyAllDomOrders();
 }
 
@@ -807,6 +862,7 @@ function renderConfigPanel(data) {
   const { summary } = data;
   const planning = summary.planningConfig || { enabled: false, reserveLabel: 'Apartado' };
   const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea', businessEnabled: true };
+  const pmCfg = summary.pagoMovilConfig || { ratePct: 0.3, minFeeBs: 14, sameBankFree: false };
 
   const darkToggle = document.getElementById('cfgDarkModeToggle');
   if (darkToggle) darkToggle.checked = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -824,6 +880,13 @@ function renderConfigPanel(data) {
     document.getElementById('cfgCreditLabel').value = modules.creditLabel || 'Créditos / Cashea';
   }
   document.getElementById('cfgBusinessEnabled').checked = modules.businessEnabled !== false;
+
+  const pmRateEl = document.getElementById('cfgPmRatePct');
+  const pmMinEl = document.getElementById('cfgPmMinFeeBs');
+  const pmSameEl = document.getElementById('cfgPmSameBankFree');
+  if (pmRateEl && document.activeElement !== pmRateEl) pmRateEl.value = String(pmCfg.ratePct ?? 0.3);
+  if (pmMinEl && document.activeElement !== pmMinEl) pmMinEl.value = String(pmCfg.minFeeBs ?? 14);
+  if (pmSameEl) pmSameEl.checked = Boolean(pmCfg.sameBankFree);
 
   document.getElementById('cfgAccountsList').innerHTML = (summary.accounts || []).map(a => `
     <div class="account-row">
@@ -1193,7 +1256,11 @@ function saveBcvManual() {
   runAction('/api/bcv', { rate: document.getElementById('bcvInput').value }, 'Tasa BCV actualizada.', ['bcvInput']);
 }
 function syncBcvApi() {
-  runAction('/api/bcv/sync', {}, 'Tasa BCV sincronizada desde API.');
+  return runAction('/api/bcv/sync', {}, 'Tasa BCV sincronizada desde API.');
+}
+async function quickStartFixBcv() {
+  const ok = await syncBcvApi();
+  if (!ok) openRateModal();
 }
 function saveParallelManual() {
   runAction('/api/parallel', { rate: document.getElementById('parallelInput').value }, 'Tasa paralela actualizada.', ['parallelInput']);
@@ -1223,13 +1290,20 @@ function reconcileBalance() {
 }
 function deleteTx(transactionId) {
   const tx = currentData && (currentData.state.transactions || []).find(t => t.id === transactionId);
-  const msg = tx && tx.type === 'cashea_payment'
-    ? '¿Anular este pago de cuota Cashea? Se devolverá el monto a la cuenta y la cuota volverá a quedar pendiente.'
-    : '¿Anular este movimiento y devolver su monto a la cuenta?';
+  let msg = '¿Anular este movimiento y devolver su monto a la cuenta?';
+  if (tx && tx.type === 'cashea_payment') {
+    msg = '¿Anular este pago de cuota Cashea? Se devolverá el monto a la cuenta y la cuota volverá a quedar pendiente.';
+  } else if (tx && tx.meta && tx.meta.feeTxId) {
+    msg = '¿Anular este movimiento y su comisión Pago Móvil ligada? Se devolverá el total a la cuenta.';
+  }
   if (!confirm(msg)) return;
   runAction('/api/transactions/delete', { transactionId }, 'Movimiento anulado y saldo revertido.');
 }
 function submitExpense() {
+  const pmEl = document.getElementById('expIsPagoMovil');
+  const feeEl = document.getElementById('expCustomFee');
+  const isPagoMovil = Boolean(pmEl && pmEl.checked);
+  const explicitFeeBs = (isPagoMovil && feeEl && feeEl.value.trim()) ? feeEl.value.trim() : null;
   runAction('/api/expense', {
     accountId: document.getElementById('expAccount').value,
     inputCurrency: document.getElementById('expCurrency').value,
@@ -1237,8 +1311,10 @@ function submitExpense() {
     category: document.getElementById('expCategory').value,
     description: document.getElementById('expDesc').value,
     rateType: document.getElementById('expRateType').value || 'bcv',
-    date: document.getElementById('expDate').value || undefined
-  }, 'Gasto registrado.', ['expAmount', 'expDesc']);
+    date: document.getElementById('expDate').value || undefined,
+    isPagoMovil,
+    explicitFeeBs
+  }, 'Gasto registrado.', ['expAmount', 'expDesc', 'expIsPagoMovil', 'expCustomFee']);
 }
 function submitIncome() {
   runAction('/api/income', {
@@ -1428,6 +1504,13 @@ function cfgSaveModules() {
     businessEnabled: document.getElementById('cfgBusinessEnabled').checked
   }, 'Módulos actualizados.');
 }
+function cfgSavePagoMovil() {
+  runAction('/api/pagomovil/config', {
+    ratePct: document.getElementById('cfgPmRatePct').value,
+    minFeeBs: document.getElementById('cfgPmMinFeeBs').value,
+    sameBankFree: document.getElementById('cfgPmSameBankFree').checked
+  }, 'Tarifa Pago Móvil actualizada.');
+}
 function submitPlanned() {
   runAction('/api/planned', {
     description: document.getElementById('planDesc').value,
@@ -1575,7 +1658,13 @@ function showAuthMode(mode, btn) {
   document.getElementById('saasAuthError').style.display = 'none';
 
   const bioBtn = document.getElementById('biometricLoginBtn');
-  if (bioBtn) bioBtn.style.display = (!adminOnly && mode === 'login' && isBiometricReady()) ? 'inline-flex' : 'none';
+  const showBioBtn = !adminOnly && mode === 'login' && isBiometricReady();
+  if (bioBtn) bioBtn.style.display = showBioBtn ? 'inline-flex' : 'none';
+  const bioHint = document.getElementById('bioLoginHint');
+  if (bioHint) {
+    const hasLocalPasskey = localStorage.getItem('fin_has_passkey_' + window.location.host) === '1';
+    bioHint.style.display = (showBioBtn && !hasLocalPasskey) ? 'block' : 'none';
+  }
   const instWrap = document.getElementById('authInstallWrap');
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   if (instWrap) instWrap.style.display = (!adminOnly && !isStandalone) ? 'block' : 'none';
@@ -1691,6 +1780,7 @@ function openPublicSupport(channel) {
 }
 
 function showSaasAuthOverlay(errMsg = '') {
+  hideBootSplash();
   document.getElementById('adminPanel').style.display = 'none';
   document.getElementById('mainAppContainer').style.display = 'none';
   document.getElementById('saasAuthOverlay').style.display = 'flex';
@@ -1736,34 +1826,170 @@ function openConfigAccountsTab() {
   if (accSubBtn) showConfigSubtab('accounts', accSubBtn);
 }
 
+function openConfigBiometricTab() {
+  openAppView('config');
+  const bioSubBtn = document.getElementById('subtabBtnBiometric');
+  if (bioSubBtn) showConfigSubtab('biometric', bioSubBtn);
+}
+
 function dismissQuickStart() {
   localStorage.setItem('fin_hide_quickstart', '1');
+  localStorage.setItem('fin_hide_bio_prompt', '1');
   const el = document.getElementById('saasQuickStartBanner');
   if (el) el.style.display = 'none';
 }
 
+function dismissBioPrompt() {
+  localStorage.setItem('fin_hide_bio_prompt', '1');
+  renderQuickStartBanner();
+}
+
 function renderQuickStartBanner() {
   const box = document.getElementById('saasQuickStartBanner');
+  const titleEl = document.getElementById('saasQuickStartTitle');
+  const progEl = document.getElementById('saasQuickStartProgress');
+  const fillEl = document.getElementById('saasQuickStartProgressFill');
   const stepsEl = document.getElementById('saasQuickStartSteps');
   if (!box || !stepsEl) return;
-  if (!saasState.saasMode || !saasState.user || localStorage.getItem('fin_hide_quickstart') === '1') {
+  if (!saasState.saasMode || !saasState.user) {
     box.style.display = 'none';
     return;
   }
+
+  const u = saasState.user;
   const summary = currentData && currentData.summary ? currentData.summary : {};
-  const needBcv = !(Number(summary.bcvRate) > 0);
-  const needBalance = Number(summary.totalLiquidUsdEquivalent || 0) === 0;
-  const needTelegram = !(Array.isArray(saasState.user.telegramChatIds) && saasState.user.telegramChatIds.length > 0);
-  if (!needBcv && !needBalance && !needTelegram) {
+  const st = currentData && currentData.state ? currentData.state : {};
+  const hasAnyMovement = Boolean(
+    (Array.isArray(st.transactions) && st.transactions.length > 0) ||
+    (Array.isArray(st.casheaDebts) && st.casheaDebts.length > 0) ||
+    (Array.isArray(st.plannedExpenses) && st.plannedExpenses.length > 0)
+  );
+  const isBasic = u.planTier === 'basic';
+  const coreSteps = [
+    {
+      id: 'bcv',
+      chip: 'Tasa BCV',
+      title: '1. Sincroniza la tasa BCV',
+      desc: 'Necesaria para calcular tus montos en $ y Bs al día.',
+      btnLabel: 'Sincronizar BCV',
+      action: 'quickStartFixBcv()',
+      done: Number(summary.bcvRate) > 0
+    },
+    {
+      id: 'balance',
+      chip: 'Saldos',
+      title: '2. Fija el saldo real de tus cuentas',
+      desc: 'Indica cuánto tienes hoy para calcular tu Disponible Libre Real.',
+      btnLabel: 'Ir a Cuentas',
+      action: "openAppView('accounts')",
+      done: Number(summary.totalLiquidUsdEquivalent || 0) !== 0
+    },
+    {
+      id: 'telegram',
+      chip: 'Telegram',
+      title: '3. Conecta tu Bot de Telegram',
+      desc: isBasic
+        ? 'Registra gastos e ingresos rápido por Telegram usando /gasto, /ingreso y /saldo.'
+        : 'Registra gastos desde Telegram por chat, nota de voz o foto en segundos.',
+      btnLabel: 'Conectar Telegram',
+      action: 'openBotAndPlanTab()',
+      done: Array.isArray(u.telegramChatIds) && u.telegramChatIds.length > 0
+    }
+  ];
+  if (u.planTier === 'pro_byok') {
+    coreSteps.push({
+      id: 'gemini',
+      chip: 'IA Gemini',
+      title: '4. Activa tu clave IA de Gemini',
+      desc: 'Pega tu clave gratuita de Google AI Studio para leer fotos y mensajes naturales.',
+      btnLabel: 'Poner clave',
+      action: 'openBotAndPlanTab()',
+      done: Boolean(u.hasGeminiKey)
+    });
+  }
+  const stepNum = coreSteps.length + 1;
+  coreSteps.push({
+    id: 'first_tx',
+    chip: '1er movimiento',
+    title: `${stepNum}. Registra tu primer movimiento`,
+    desc: 'Anota un gasto o ingreso de prueba y mira cómo se actualiza tu Disponible Real.',
+    btnLabel: 'Registrar movimiento',
+    action: "openOperateSubtab('expense')",
+    done: hasAnyMovement
+  });
+
+  const passkeys = Array.isArray(u.passkeys) ? u.passkeys : [];
+  const needBio = isBiometricReady() && passkeys.length === 0 && localStorage.getItem('fin_hide_bio_prompt') !== '1';
+  const hideMain = localStorage.getItem('fin_hide_quickstart') === '1';
+  const doneCount = coreSteps.filter(s => s.done).length;
+  const activeStep = coreSteps.find(s => !s.done) || null;
+  const hasCorePending = !hideMain && Boolean(activeStep);
+
+  if (!hasCorePending && !needBio) {
     box.style.display = 'none';
     return;
   }
+
   box.style.display = 'block';
-  stepsEl.innerHTML = [
-    needBcv ? '<button type="button" class="small" onclick="syncBcvApi()">1. Sincronizar tasa BCV</button>' : '<span class="subtitle ok">✓ Tasa BCV lista</span>',
-    needBalance ? '<button type="button" class="small secondary" onclick="openAppView(\'accounts\')">2. Fijar saldo cuentas</button>' : '<span class="subtitle ok">✓ Cuentas listas</span>',
-    needTelegram ? '<button type="button" class="small secondary" onclick="openBotAndPlanTab()">3. Conectar Telegram</button>' : '<span class="subtitle ok">✓ Telegram conectado</span>'
-  ].join('');
+  if (!hasCorePending && needBio) {
+    if (titleEl) titleEl.textContent = 'Acceso rápido';
+    if (progEl) progEl.style.display = 'none';
+    stepsEl.innerHTML = `
+      <div class="qs-active-step">
+        <span class="subtitle" style="color:var(--text);">Activa <strong>Huella / Face ID</strong> en este dispositivo para entrar sin escribir clave.</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="small" onclick="openConfigBiometricTab()">Activar ahora</button>
+          <button type="button" class="small secondary" onclick="dismissBioPrompt()">Ahora no</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const pct = Math.round((doneCount / coreSteps.length) * 100);
+  if (titleEl) titleEl.textContent = `Primeros pasos (${doneCount}/${coreSteps.length} listos)`;
+  if (progEl && fillEl) {
+    progEl.style.display = 'block';
+    fillEl.style.width = `${pct}%`;
+  }
+
+  const chipsHtml = coreSteps.map(s => {
+    const cls = s.done ? 'done' : (s.id === activeStep.id ? 'current' : '');
+    const prefix = s.done ? '✓ ' : '';
+    return `<span class="qs-chip ${cls}">${prefix}${escHtml(s.chip)}</span>`;
+  }).join('');
+
+  stepsEl.innerHTML = `
+    <div class="qs-chips">${chipsHtml}</div>
+    <div class="qs-active-step">
+      <div style="min-width:0; flex:1 1 220px;">
+        <div style="font-size:0.88rem; font-weight:700; color:var(--text);">${escHtml(activeStep.title)}</div>
+        <div class="subtitle" style="font-size:0.79rem; margin-top:2px;">${escHtml(activeStep.desc)}</div>
+      </div>
+      <button type="button" class="small" onclick="${activeStep.action}">${escHtml(activeStep.btnLabel)}</button>
+    </div>
+  `;
+}
+
+function toggleTelegramSetupGuide(forceOpen) {
+  const guide = document.getElementById('tgSetupGuide');
+  const btn = document.getElementById('tgToggleGuideBtn');
+  if (!guide) return;
+  const nextOpen = forceOpen !== undefined ? Boolean(forceOpen) : (guide.style.display === 'none');
+  guide.style.display = nextOpen ? 'block' : 'none';
+  if (btn) btn.textContent = nextOpen ? 'Ocultar guía' : '+ Vincular otro';
+}
+
+function toggleGeminiKeyEdit(forceOpen) {
+  const editWrap = document.getElementById('saasGeminiEditWrap');
+  const row = document.getElementById('saasGeminiConfiguredRow');
+  const cancelBtn = document.getElementById('saasGeminiCancelEditBtn');
+  const hasKey = Boolean(saasState.user && saasState.user.hasGeminiKey);
+  if (!editWrap || !row) return;
+  const openEdit = forceOpen !== undefined ? Boolean(forceOpen) : !hasKey || editWrap.style.display === 'none';
+  editWrap.style.display = openEdit ? 'block' : 'none';
+  row.style.display = (!openEdit && hasKey) ? 'flex' : 'none';
+  if (cancelBtn) cancelBtn.style.display = (openEdit && hasKey) ? 'inline-flex' : 'none';
 }
 
 function renderSaasUserUi() {
@@ -1809,20 +2035,42 @@ function renderSaasUserUi() {
   document.getElementById('saasLinkCommandBox').textContent = `/vincular ${u.linkCode || '------'}`;
 
   const chats = Array.isArray(u.telegramChatIds) ? u.telegramChatIds : [];
-  document.getElementById('saasLinkedChatsList').innerHTML = chats.length === 0
-    ? 'Sin chats de Telegram vinculados aún.'
-    : chats.map(cid => `
-        <span style="display:inline-flex; align-items:center; gap:6px; background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:4px 8px; margin-right:6px; margin-top:4px;">
-          <span>Chat ${escHtml(cid)}</span>
-          <button type="button" class="small secondary" onclick="saasUnlinkChat('${escHtml(cid)}')">Desvincular</button>
-        </span>
-      `).join('');
+  const tgToggleBtn = document.getElementById('tgToggleGuideBtn');
+  const tgSetupGuide = document.getElementById('tgSetupGuide');
+  if (chats.length === 0) {
+    document.getElementById('saasLinkedChatsList').innerHTML = '<div class="subtitle">Sin chats vinculados aún.</div>';
+    if (tgToggleBtn) tgToggleBtn.style.display = 'none';
+    if (tgSetupGuide) tgSetupGuide.style.display = 'block';
+  } else {
+    document.getElementById('saasLinkedChatsList').innerHTML = `
+      <div class="status-row" style="margin-bottom:0;">
+        <span style="font-size:0.85rem;"><span class="ok" style="font-weight:700;">✓ Telegram conectado</span></span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${chats.map(cid => `
+            <span style="display:inline-flex; align-items:center; gap:6px; background:var(--surface-2); border:1px solid var(--border); border-radius:8px; padding:3px 8px; font-size:0.8rem;">
+              <span>Chat ${escHtml(cid)}</span>
+              <button type="button" class="small secondary" onclick="saasUnlinkChat('${escHtml(cid)}')">Desvincular</button>
+            </span>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    if (tgToggleBtn) {
+      tgToggleBtn.style.display = 'inline-flex';
+      tgToggleBtn.textContent = '+ Vincular otro';
+    }
+    if (tgSetupGuide) tgSetupGuide.style.display = 'none';
+  }
 
   document.getElementById('saasPlanSummaryText').textContent = `Plan actual: ${formatTierLabel(u.planTier)} · Estado: ${statusLabel}${expText}`;
   const isByok = u.planTier === 'pro_byok';
   document.getElementById('saasByokWrap').style.display = isByok ? 'block' : 'none';
   document.getElementById('saasBasicAiHint').style.display = u.planTier === 'basic' ? 'block' : 'none';
-  document.getElementById('saasGeminiMaskLabel').textContent = u.hasGeminiKey ? `Configurada ${u.geminiKeyMask}` : 'Sin configurar';
+  const maskText = u.hasGeminiKey ? u.geminiKeyMask : 'Sin configurar';
+  document.getElementById('saasGeminiMaskLabel').textContent = maskText;
+  const emptyMaskEl = document.getElementById('saasGeminiMaskEmptyLabel');
+  if (emptyMaskEl) emptyMaskEl.textContent = maskText;
+  if (isByok) toggleGeminiKeyEdit(!u.hasGeminiKey);
   renderBillingInstructions();
   renderBiometricPanel();
   updateSaasPayPreview();
@@ -1882,35 +2130,59 @@ function openBillingWhatsApp() {
   window.open(`https://wa.me/${digits}?text=${encodeURIComponent(buildPaymentMessageText())}`, '_blank', 'noopener');
 }
 
+function toggleBioSetupWrap(forceOpen) {
+  const wrap = document.getElementById('cfgBioSetupWrap');
+  const row = document.getElementById('cfgBioConfiguredRow');
+  const cancelBtn = document.getElementById('cfgBioCancelAddBtn');
+  const passkeys = (saasState.user && Array.isArray(saasState.user.passkeys)) ? saasState.user.passkeys : [];
+  const hasAny = passkeys.length > 0;
+  if (!wrap || !row) return;
+  const openSetup = forceOpen !== undefined ? Boolean(forceOpen) : (!hasAny || wrap.style.display === 'none');
+  wrap.style.display = openSetup ? 'block' : 'none';
+  row.style.display = (!openSetup && hasAny) ? 'flex' : 'none';
+  if (cancelBtn) cancelBtn.style.display = (openSetup && hasAny) ? 'inline-flex' : 'none';
+}
+
 function renderBiometricPanel() {
   const btn = document.getElementById('subtabBtnBiometric');
   if (btn) btn.style.display = saasState.saasMode ? 'block' : 'none';
   const hintEl = document.getElementById('cfgBiometricHint');
   const listEl = document.getElementById('cfgPasskeysList');
+  const countEl = document.getElementById('cfgBioCountLabel');
   if (!hintEl || !listEl) return;
+
+  const passkeys = (saasState.user && Array.isArray(saasState.user.passkeys)) ? saasState.user.passkeys : [];
+  if (passkeys.length > 0) {
+    localStorage.setItem('fin_has_passkey_' + window.location.host, '1');
+  } else {
+    localStorage.removeItem('fin_has_passkey_' + window.location.host);
+  }
+  if (countEl) countEl.textContent = String(passkeys.length);
+  toggleBioSetupWrap(passkeys.length === 0);
 
   if (!window.PublicKeyCredential) {
     hintEl.textContent = 'Este navegador no soporta biometría web (WebAuthn). Puedes usar tu clave normal.';
   } else if (/^\d+\.\d+\.\d+\.\d+$/.test(window.location.hostname)) {
-    hintEl.textContent = 'Para usar Huella / Face ID / Windows Hello en local abre http://localhost:3000 (en https:// funciona directo).';
+    const portSuffix = window.location.port ? `:${window.location.port}` : ':3000';
+    hintEl.textContent = `Para usar Huella / Face ID en local abre http://localhost${portSuffix} (en https:// funciona directo).`;
   } else {
-    hintEl.textContent = 'Dispositivos activados en tu cuenta (puedes usarlos en la pantalla de ingreso):';
+    hintEl.textContent = '';
   }
 
-  const passkeys = (saasState.user && Array.isArray(saasState.user.passkeys)) ? saasState.user.passkeys : [];
   listEl.innerHTML = passkeys.length === 0
-    ? '<div class="subtitle">No tienes ningún dispositivo biométrico registrado aún.</div>'
+    ? '<div class="account-row"><span class="subtitle">Sin dispositivos registrados aún.</span></div>'
     : passkeys.map(p => `
         <div class="account-row">
           <span><strong>${escHtml(p.label)}</strong> · ${formatDateVE(p.createdAt)}</span>
-          <button type="button" class="small secondary" onclick="deleteBiometricPasskey('${escHtml(p.id)}')">Quitar</button>
+          <button type="button" class="small secondary" onclick="deleteBiometricPasskey('${escHtml(p.id)}')">Desactivar</button>
         </div>
       `).join('');
 }
 
 async function registerBiometricPasskey() {
   if (!isBiometricReady()) {
-    showToast('Abre el sistema en https:// o http://localhost:3000 desde un navegador compatible para registrar biometría.', 'error');
+    const portSuffix = window.location.port ? `:${window.location.port}` : ':3000';
+    showToast(`Abre el sistema en https:// o http://localhost${portSuffix} para registrar biometría.`, 'error');
     return;
   }
   return withBtnLock('bioReg', async () => {
@@ -1927,6 +2199,7 @@ async function registerBiometricPasskey() {
           },
           pubKeyCredParams: opts.pubKeyCredParams,
           authenticatorSelection: opts.authenticatorSelection,
+          hints: ['client-device'],
           timeout: opts.timeout
         }
       });
@@ -1944,11 +2217,16 @@ async function registerBiometricPasskey() {
         label
       });
       saasState.user = verified.user;
+      localStorage.setItem('fin_has_passkey_' + window.location.host, '1');
       clearInputs(['cfgBioLabel']);
       renderBiometricPanel();
+      renderQuickStartBanner();
       showToast('Huella / Face ID activado en este dispositivo.', 'success');
     } catch (err) {
-      showToast(err.message || 'No se pudo activar la biometría.', 'error');
+      const msg = (err && err.name === 'NotAllowedError')
+        ? 'Registro biométrico cancelado o no autorizado en el dispositivo.'
+        : (err.message || 'No se pudo activar la biometría.');
+      showToast(msg, 'error');
     }
   });
 }
@@ -1960,6 +2238,7 @@ async function deleteBiometricPasskey(credentialId) {
       const res = await api('/api/auth/webauthn/delete', 'POST', { credentialId });
       saasState.user = res.user;
       renderBiometricPanel();
+      renderQuickStartBanner();
       showToast('Acceso biométrico eliminado.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -1981,7 +2260,8 @@ async function enterPersonalDashboardAfterAuth(res) {
 
 async function loginWithBiometrics() {
   if (!isBiometricReady()) {
-    showSaasAuthOverlay('La biometría requiere https:// o http://localhost:3000.');
+    const portSuffix = window.location.port ? `:${window.location.port}` : ':3000';
+    showSaasAuthOverlay(`La biometría requiere https:// o http://localhost${portSuffix}.`);
     return;
   }
   return withBtnLock('bioLogin', async () => {
@@ -1992,7 +2272,8 @@ async function loginWithBiometrics() {
           challenge: b64UrlToBuf(opts.challenge),
           rpId: opts.rpId,
           timeout: opts.timeout,
-          userVerification: opts.userVerification
+          userVerification: opts.userVerification,
+          hints: ['client-device']
         }
       });
       const res = await api('/api/auth/webauthn/login/verify', 'POST', {
@@ -2002,9 +2283,13 @@ async function loginWithBiometrics() {
         authenticatorData: bufToB64Url(assertion.response.authenticatorData),
         signature: bufToB64Url(assertion.response.signature)
       });
+      localStorage.setItem('fin_has_passkey_' + window.location.host, '1');
       await enterPersonalDashboardAfterAuth(res);
     } catch (err) {
-      showSaasAuthError(err.message || 'No se pudo validar la huella / Face ID.');
+      const msg = (err && (err.name === 'NotAllowedError' || err.name === 'AbortError'))
+        ? 'No hay huella guardada aquí o cancelaste. Si es tu primera vez, entra con tu clave y actívala en Configuración → Huella / Face ID.'
+        : (err.message || 'No se pudo validar la huella / Face ID.');
+      showSaasAuthError(msg);
     }
   }, 'Verificando...');
 }
@@ -2552,6 +2837,7 @@ async function boot() {
       saasState.isAdmin = Boolean(authData.isAdmin);
 
       if (saasState.isAdmin && !saasState.user) {
+        hideBootSplash();
         document.getElementById('mainAppContainer').style.display = 'none';
         document.getElementById('saasAuthOverlay').style.display = 'none';
         document.getElementById('adminPanel').style.display = 'block';
@@ -2564,6 +2850,7 @@ async function boot() {
         return;
       }
 
+      hideBootSplash();
       document.getElementById('saasAuthOverlay').style.display = 'none';
       document.getElementById('adminPanel').style.display = 'none';
       document.getElementById('mainAppContainer').style.display = 'flex';
@@ -2578,7 +2865,13 @@ async function boot() {
     }
   } catch (_) {}
 
-  api('/api/state').then(d => { render(d); openAppView('home'); }).catch(err => {
+  api('/api/state').then(d => {
+    hideBootSplash();
+    document.getElementById('mainAppContainer').style.display = 'flex';
+    render(d);
+    openAppView('home');
+  }).catch(err => {
+    hideBootSplash();
     if (!String(err.message).includes('PIN') && !String(err.message).includes('Sesión')) {
       showToast(err.message, 'error');
     }

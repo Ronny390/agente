@@ -477,6 +477,55 @@ async function run() {
   );
   assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, engine.round2(batchBefore + 61279.31 + 27173.23));
 
+  // Pago Móvil desde foto con Gemini + toggle Sin comisión en borrador
+  const pmBalanceBefore = storage.getState().accounts.find(a => a.id === 'bdv_bs').balance;
+  const pmRes = await processTelegramUpdate(
+    {
+      message: {
+        chat: { id: TEST_CHAT_ID },
+        photo: [{ file_id: 'pm_foto_1', width: 800, height: 800 }]
+      }
+    },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'expense',
+        amount: 10000,
+        currency: 'Bs',
+        accountId: 'bdv_bs',
+        category: 'Comida',
+        description: 'Almuerzo Pago Móvil',
+        isPagoMovil: true
+      })
+    }
+  );
+  assert.ok(pmRes.reply.includes('30,00 Bs'));
+  assert.ok(pmRes.reply.includes('10.030,00 Bs'));
+
+  // Toggling Sin comisión desactiva la comisión antes de confirmar
+  const pmWaiveRes = await processTelegramUpdate(
+    { callback_query: { id: 'cb_pm_toggle1', data: `draft:toggle_pm_fee:${pmRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 23 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(pmWaiveRes.draft.waiveFee, true);
+
+  // Volver a activar Pago Móvil y confirmar descuento con comisión
+  const pmReEnableRes = await processTelegramUpdate(
+    { callback_query: { id: 'cb_pm_toggle2', data: `draft:toggle_pm_fee:${pmRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 23 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(pmReEnableRes.draft.waiveFee, false);
+  const pmConfirm = await processTelegramUpdate(
+    { callback_query: { id: 'cb_pm_ok', data: `draft:confirm:${pmRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 23 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(pmConfirm.confirmed, true);
+  assert.strictEqual(storage.getState().accounts.find(a => a.id === 'bdv_bs').balance, engine.round2(pmBalanceBefore - 10030));
+
   console.log('✅ Flujo completo de Gemini + fotos + botones + idempotencia + protección de saldo pasó');
 
   // 4. Verificación de secreto en api/webhook.js

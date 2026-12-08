@@ -324,6 +324,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/planning/schedule/add': (state, body) => engine.addPayScheduleItem(state, body),
     '/api/planning/schedule/delete': (state, body) => engine.removePayScheduleItem(state, body),
     '/api/modules/config': (state, body) => engine.setModulesConfig(state, body),
+    '/api/pagomovil/config': (state, body) => engine.setPagoMovilConfig(state, body),
     '/api/transactions/delete': (state, body) => engine.deleteTransaction(state, body.transactionId),
     '/api/income': (state, body) => engine.recordIncome(state, body),
     '/api/expense': (state, body) => engine.recordExpense(state, body),
@@ -802,7 +803,8 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             ],
             authenticatorSelection: {
               userVerification: 'preferred',
-              residentKey: 'preferred'
+              residentKey: 'required',
+              requireResidentKey: true
             },
             timeout: 60000
           });
