@@ -428,6 +428,7 @@ async function unlockDashboard() {
     document.getElementById('mainAppContainer').style.display = 'flex';
     render(stateData);
     openAppView('home');
+    maybeAutoStartTour();
   } catch (err) {
     showPinOverlay(err.message);
   }
@@ -2583,143 +2584,218 @@ function openConfigBiometricTab() {
   if (bioSubBtn) showConfigSubtab('biometric', bioSubBtn);
 }
 
+let tourActiveIndex = -1;
+
+function getTourStorageKey() {
+  const uid = (saasState && saasState.user && saasState.user.id)
+    ? saasState.user.id
+    : 'local';
+  return `fin_spotlight_tour_done_v1_${uid}`;
+}
+
+function getTourSteps() {
+  const isMobile = window.innerWidth <= 960;
+  return [
+    {
+      title: 'Tu Saldo disponible',
+      desc: 'Aquí ves cuánto puedes gastar hoy sin tocar tus cuotas de Cashea ni metas.',
+      beforeShow: () => openAppView('home'),
+      getTarget: () => document.querySelector('#view-home .wallet-hero-card')
+    },
+    {
+      title: 'Actualiza la tasa BCV',
+      desc: 'Toca aquí en cualquier momento para sincronizar la tasa BCV oficial o fijar la paralela.',
+      beforeShow: () => openAppView('home'),
+      getTarget: () => document.getElementById('topBcvPill')
+    },
+    {
+      title: 'Tus cuentas y bancos',
+      desc: 'Desde aquí revisas tus saldos y entras a crear nuevos bancos o billeteras.',
+      beforeShow: () => openAppView('home'),
+      getTarget: () => (isMobile
+        ? document.querySelector('#mobileBottomNav .mbn-item[data-view="accounts"]')
+        : document.getElementById('btnHomeAccountsAdjust'))
+    },
+    {
+      title: 'Agrega un banco o cuenta',
+      desc: 'Aquí agregas tu banco o billetera (ej. Banesco, Mercantil, Zelle, Efectivo o Binance) y su moneda ($ o Bs).',
+      beforeShow: () => openConfigAccountsTab(),
+      getTarget: () => document.getElementById('cfgAccAddCard')
+    },
+    {
+      title: 'Anota en 3 segundos',
+      desc: 'Toca aquí para registrar un egreso, un ingreso o cambiar $ ↔ Bs entre tus cuentas.',
+      beforeShow: () => openAppView('home'),
+      getTarget: () => (isMobile
+        ? document.querySelector('#mobileBottomNav .mbn-cta')
+        : document.querySelector('#view-home .wallet-hero-actions'))
+    },
+    {
+      title: 'Conecta tu Bot de Telegram',
+      desc: 'Vincula tu Telegram en 1 toque para anotar desde el chat (¡nunca pedimos claves bancarias!).',
+      beforeShow: () => openAppView('bot'),
+      getTarget: () => {
+        const tg = document.getElementById('tgBotCard');
+        if (tg && tg.offsetParent !== null) return tg;
+        return document.getElementById('botReply') || document.getElementById('view-bot');
+      }
+    }
+  ];
+}
+
+function positionTourStep() {
+  const overlay = document.getElementById('tourOverlay');
+  if (!overlay || !overlay.classList.contains('open')) return;
+  const steps = getTourSteps();
+  const step = steps[tourActiveIndex];
+  if (!step) return;
+
+  const target = step.getTarget ? step.getTarget() : null;
+  const spot = document.getElementById('tourSpotlight');
+  const hit = document.getElementById('tourHitArea');
+  const tip = document.getElementById('tourTooltip');
+  const fallback = document.getElementById('tourBackdropFallback');
+  if (!spot || !hit || !tip) return;
+
+  if (!target || target.offsetParent === null) {
+    spot.style.display = 'none';
+    hit.style.display = 'none';
+    if (fallback) fallback.style.background = 'rgba(7, 10, 18, 0.75)';
+    tip.style.left = `${Math.max(12, Math.round((window.innerWidth - tip.offsetWidth) / 2))}px`;
+    tip.style.top = `${Math.max(24, Math.round((window.innerHeight - tip.offsetHeight) / 2))}px`;
+    return;
+  }
+
+  if (fallback) fallback.style.background = 'transparent';
+  spot.style.display = 'block';
+  hit.style.display = 'block';
+
+  const r = target.getBoundingClientRect();
+  const pad = 6;
+  const top = Math.max(4, Math.round(r.top - pad));
+  const left = Math.max(4, Math.round(r.left - pad));
+  const width = Math.min(window.innerWidth - 8, Math.round(r.width + pad * 2));
+  const height = Math.round(r.height + pad * 2);
+
+  spot.style.top = `${top}px`;
+  spot.style.left = `${left}px`;
+  spot.style.width = `${width}px`;
+  spot.style.height = `${height}px`;
+
+  hit.style.top = `${top}px`;
+  hit.style.left = `${left}px`;
+  hit.style.width = `${width}px`;
+  hit.style.height = `${height}px`;
+
+  const tipW = tip.offsetWidth || 320;
+  const tipH = tip.offsetHeight || 165;
+  const spaceBelow = window.innerHeight - (top + height);
+  const spaceAbove = top;
+
+  let tipTop;
+  if (spaceBelow >= tipH + 18) {
+    tipTop = top + height + 12;
+  } else if (spaceAbove >= tipH + 18) {
+    tipTop = top - tipH - 12;
+  } else {
+    tipTop = Math.max(12, Math.min(window.innerHeight - tipH - 12, Math.round((window.innerHeight - tipH) / 2)));
+  }
+
+  let tipLeft = Math.round(left + width / 2 - tipW / 2);
+  tipLeft = Math.max(12, Math.min(window.innerWidth - tipW - 12, tipLeft));
+
+  tip.style.top = `${tipTop}px`;
+  tip.style.left = `${tipLeft}px`;
+}
+
+function showTourStep(idx) {
+  const steps = getTourSteps();
+  if (idx < 0 || idx >= steps.length) {
+    finishOnboardingTour();
+    return;
+  }
+  tourActiveIndex = idx;
+  const step = steps[idx];
+  const overlay = document.getElementById('tourOverlay');
+  if (!overlay) return;
+
+  if (typeof step.beforeShow === 'function') {
+    step.beforeShow();
+  }
+
+  document.getElementById('tourStepPill').textContent = `Paso ${idx + 1} de ${steps.length}`;
+  document.getElementById('tourTitle').textContent = step.title;
+  document.getElementById('tourDesc').textContent = step.desc;
+  document.getElementById('tourNextBtn').textContent = idx === steps.length - 1 ? '¡Empezar!' : 'Siguiente →';
+
+  overlay.style.display = 'block';
+  requestAnimationFrame(() => overlay.classList.add('open'));
+
+  const target = step.getTarget ? step.getTarget() : null;
+  if (target && typeof target.scrollIntoView === 'function') {
+    const rect = target.getBoundingClientRect();
+    if (rect.top < 64 || rect.bottom > window.innerHeight - 84) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  setTimeout(() => positionTourStep(), 90);
+  setTimeout(() => positionTourStep(), 260);
+}
+
+function startOnboardingTour(force = false) {
+  if (!force) {
+    try {
+      if (localStorage.getItem(getTourStorageKey()) === '1') return;
+    } catch (_) {}
+  }
+  const mainEl = document.getElementById('mainAppContainer');
+  if (!mainEl || mainEl.style.display === 'none') return;
+  toggleSideDrawer(false);
+  showTourStep(0);
+}
+
+function advanceOnboardingTour() {
+  if (tourActiveIndex < 0) return;
+  showTourStep(tourActiveIndex + 1);
+}
+
+function finishOnboardingTour() {
+  try { localStorage.setItem(getTourStorageKey(), '1'); } catch (_) {}
+  tourActiveIndex = -1;
+  const overlay = document.getElementById('tourOverlay');
+  if (overlay) {
+    overlay.classList.remove('open');
+    setTimeout(() => { overlay.style.display = 'none'; }, 220);
+  }
+  openAppView('home');
+}
+
+function skipOnboardingTour() {
+  finishOnboardingTour();
+}
+
+function maybeAutoStartTour() {
+  try {
+    if (localStorage.getItem(getTourStorageKey()) === '1') return;
+  } catch (_) {}
+  setTimeout(() => startOnboardingTour(false), 320);
+}
+
+window.addEventListener('resize', () => {
+  if (tourActiveIndex >= 0) positionTourStep();
+});
+
 function dismissQuickStart() {
-  localStorage.setItem('fin_hide_quickstart', '1');
-  localStorage.setItem('fin_hide_bio_prompt', '1');
-  const el = document.getElementById('saasQuickStartBanner');
-  if (el) el.style.display = 'none';
+  finishOnboardingTour();
 }
 
 function dismissBioPrompt() {
-  localStorage.setItem('fin_hide_bio_prompt', '1');
-  renderQuickStartBanner();
+  try { localStorage.setItem('fin_hide_bio_prompt', '1'); } catch (_) {}
 }
 
 function renderQuickStartBanner() {
-  const box = document.getElementById('saasQuickStartBanner');
-  const titleEl = document.getElementById('saasQuickStartTitle');
-  const progEl = document.getElementById('saasQuickStartProgress');
-  const fillEl = document.getElementById('saasQuickStartProgressFill');
-  const stepsEl = document.getElementById('saasQuickStartSteps');
-  if (!box || !stepsEl) return;
-  if (!saasState.saasMode || !saasState.user) {
-    box.style.display = 'none';
-    return;
-  }
-
-  const u = saasState.user;
-  const summary = currentData && currentData.summary ? currentData.summary : {};
-  const st = currentData && currentData.state ? currentData.state : {};
-  const hasAnyMovement = Boolean(
-    (Array.isArray(st.transactions) && st.transactions.length > 0) ||
-    (Array.isArray(st.casheaDebts) && st.casheaDebts.length > 0) ||
-    (Array.isArray(st.plannedExpenses) && st.plannedExpenses.length > 0)
-  );
-  const isBasic = u.planTier === 'basic';
-  const coreSteps = [
-    {
-      id: 'bcv',
-      chip: 'Tasa BCV',
-      title: '1. Sincroniza la tasa BCV',
-      desc: 'Necesaria para calcular tus montos en $ y Bs al día.',
-      btnLabel: 'Sincronizar BCV',
-      action: 'quickStartFixBcv()',
-      done: Number(summary.bcvRate) > 0
-    },
-    {
-      id: 'balance',
-      chip: 'Saldos',
-      title: '2. Fija el saldo real de tus cuentas',
-      desc: 'Indica cuánto tienes hoy para calcular tu Saldo disponible.',
-      btnLabel: 'Ir a Cuentas',
-      action: "openAppView('accounts')",
-      done: Number(summary.totalLiquidUsdEquivalent || 0) !== 0
-    },
-    {
-      id: 'telegram',
-      chip: 'Telegram',
-      title: '3. Conecta tu Bot de Telegram',
-      desc: isBasic
-        ? 'Registra ingresos y egresos rápido por Telegram sin API (ej: gaste 500bs bdv almuerzo).'
-        : 'Registra movimientos desde Telegram por chat, nota de voz o foto en segundos.',
-      btnLabel: 'Conectar Telegram',
-      action: 'openBotAndPlanTab()',
-      done: Array.isArray(u.telegramChatIds) && u.telegramChatIds.length > 0
-    }
-  ];
-  if (u.planTier === 'pro_byok') {
-    coreSteps.push({
-      id: 'gemini',
-      chip: 'IA Gemini',
-      title: '4. Activa tu clave IA de Gemini',
-      desc: 'Pega tu clave gratuita de Google AI Studio para leer fotos y mensajes naturales.',
-      btnLabel: 'Poner clave',
-      action: 'openBotAndPlanTab()',
-      done: Boolean(u.hasGeminiKey)
-    });
-  }
-  const stepNum = coreSteps.length + 1;
-  coreSteps.push({
-    id: 'first_tx',
-    chip: '1er movimiento',
-    title: `${stepNum}. Registra tu primer movimiento`,
-    desc: 'Anota un ingreso o egreso de prueba y mira cómo se actualiza tu Saldo disponible.',
-    btnLabel: 'Registrar movimiento',
-    action: "openOperateSubtab('expense')",
-    done: hasAnyMovement
-  });
-
-  const passkeys = Array.isArray(u.passkeys) ? u.passkeys : [];
-  const needBio = isBiometricReady() && passkeys.length === 0 && localStorage.getItem('fin_hide_bio_prompt') !== '1';
-  const hideMain = localStorage.getItem('fin_hide_quickstart') === '1';
-  const doneCount = coreSteps.filter(s => s.done).length;
-  const activeStep = coreSteps.find(s => !s.done) || null;
-  const hasCorePending = !hideMain && Boolean(activeStep);
-
-  if (!hasCorePending && !needBio) {
-    box.style.display = 'none';
-    return;
-  }
-
-  box.style.display = 'block';
-  if (!hasCorePending && needBio) {
-    if (titleEl) titleEl.textContent = 'Acceso rápido';
-    if (progEl) progEl.style.display = 'none';
-    stepsEl.innerHTML = `
-      <div class="qs-active-step">
-        <span class="subtitle" style="color:var(--text);">Activa <strong>Huella / Face ID</strong> en este dispositivo para entrar sin escribir clave.</span>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="small" onclick="openConfigBiometricTab()">Activar ahora</button>
-          <button type="button" class="small secondary" onclick="dismissBioPrompt()">Ahora no</button>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  const pct = Math.round((doneCount / coreSteps.length) * 100);
-  if (titleEl) titleEl.textContent = `Primeros pasos (${doneCount}/${coreSteps.length} listos)`;
-  if (progEl && fillEl) {
-    progEl.style.display = 'block';
-    fillEl.style.width = `${pct}%`;
-  }
-
-  const chipsHtml = coreSteps.map(s => {
-    const cls = s.done ? 'done' : (s.id === activeStep.id ? 'current' : '');
-    const prefix = s.done ? '✓ ' : '';
-    return `<span class="qs-chip ${cls}">${prefix}${escHtml(s.chip)}</span>`;
-  }).join('');
-
-  stepsEl.innerHTML = `
-    <div class="qs-chips">${chipsHtml}</div>
-    <div class="qs-active-step">
-      <div style="min-width:0; flex:1 1 220px;">
-        <div style="font-size:0.88rem; font-weight:700; color:var(--text);">${escHtml(activeStep.title)}</div>
-        <div class="subtitle" style="font-size:0.79rem; margin-top:2px;">${escHtml(activeStep.desc)}</div>
-      </div>
-      <button type="button" class="small" onclick="${activeStep.action}">${escHtml(activeStep.btnLabel)}</button>
-    </div>
-  `;
+  // Reemplazado por la guía interactiva Spotlight (#tourOverlay)
 }
 
 function toggleTelegramSetupGuide(forceOpen) {
@@ -3018,6 +3094,7 @@ async function enterPersonalDashboardAfterAuth(res) {
   const stateData = await api('/api/state');
   render(stateData);
   openAppView('home');
+  maybeAutoStartTour();
 }
 
 async function loginWithBiometrics() {
@@ -4028,6 +4105,7 @@ async function boot() {
       render(stateData);
       openAppView('home');
       syncOfflineQueue();
+      maybeAutoStartTour();
       return;
     }
 
@@ -4049,6 +4127,7 @@ async function boot() {
     render(d);
     openAppView('home');
     syncOfflineQueue();
+    maybeAutoStartTour();
   }).catch(err => {
     clearTimeout(wakeHintTimer);
     if (!String(err.message).includes('PIN') && !String(err.message).includes('Sesión') && tryOfflineBootFallback()) {
@@ -4076,7 +4155,17 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 function initPwa() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !swReloading) {
+        swReloading = true;
+        window.location.reload();
+      }
+    });
+    navigator.serviceWorker.register('/sw.js').then((reg) => {
+      if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
+    }).catch(() => {});
   }
   const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finanzas-shell-v17';
+const CACHE_NAME = 'finanzas-shell-v19';
 const SHELL_ASSETS = [
   '/',
   '/styles.css',
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   '/icon-512.png?v=2',
   '/icon.svg?v=2'
 ];
+const NETWORK_FIRST_PATHS = new Set(['/', '/index.html', '/app.js', '/styles.css']);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -25,21 +26,28 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-async function fetchAndUpdateCache(req, url) {
-  const resp = await fetch(req);
-  if (!resp || resp.status !== 200) return resp;
-  const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-  if ((url.pathname === '/app.js' || url.pathname === '/styles.css') && ct.includes('text/html')) {
+async function fetchAndUpdateCache(req, url, timeoutMs = 0) {
+  let timer = null;
+  const ctrl = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (ctrl) timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(ctrl ? new Request(req, { signal: ctrl.signal, cache: 'no-cache' }) : req);
+    if (!resp || resp.status !== 200) return resp;
+    const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+    if ((url.pathname === '/app.js' || url.pathname === '/styles.css') && ct.includes('text/html')) {
+      return resp;
+    }
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      const cloned = resp.clone();
+      const html = await cloned.text();
+      if (!html.includes('Billetera')) return resp;
+    }
+    const toCache = resp.clone();
+    caches.open(CACHE_NAME).then((cache) => cache.put(req, toCache)).catch(() => null);
     return resp;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (url.pathname === '/' || url.pathname === '/index.html') {
-    const cloned = resp.clone();
-    const html = await cloned.text();
-    if (!html.includes('Asistente Financiero')) return resp;
-  }
-  const toCache = resp.clone();
-  caches.open(CACHE_NAME).then((cache) => cache.put(req, toCache)).catch(() => null);
-  return resp;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -50,7 +58,15 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // Stale-while-revalidate: abre al instante desde caché (evita esperar pantallas de arranque) y actualiza en segundo plano
+  if (NETWORK_FIRST_PATHS.has(url.pathname)) {
+    event.respondWith(
+      fetchAndUpdateCache(req, url, 3500)
+        .then((resp) => (resp && resp.ok ? resp : caches.match(req)))
+        .catch(() => caches.match(req).then((c) => c || caches.match('/')))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkPromise = fetchAndUpdateCache(req, url).catch(() => null);

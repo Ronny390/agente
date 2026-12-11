@@ -594,17 +594,6 @@
 
         <!-- MÓDULO 1: INICIO -->
         <section id="view-home" class="app-view">
-          <div id="saasQuickStartBanner" class="card" style="display:none; margin-bottom:12px; padding:12px 14px; border-color:var(--accent-border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-              <strong id="saasQuickStartTitle" style="font-size:0.9rem;">Primeros pasos rápidos</strong>
-              <button type="button" class="small secondary" onclick="dismissQuickStart()">Ocultar</button>
-            </div>
-            <div id="saasQuickStartProgress" class="progress-bar" style="margin-top:0; margin-bottom:10px; display:none;">
-              <div id="saasQuickStartProgressFill" class="progress-fill" style="width:0%;"></div>
-            </div>
-            <div id="saasQuickStartSteps"></div>
-          </div>
-
           <div id="homeCardsContainer" class="stack-flow">
             <div class="home-kpis-wrap" data-card-id="home_kpis">
               <div class="wallet-hero-card">
@@ -664,7 +653,7 @@
               <div class="card-order-head">
                 <h3 style="margin:0;">Mis Cuentas Reales</h3>
                 <div style="display:flex; gap:6px; align-items:center;">
-                  <button type="button" class="small secondary" onclick="openAppView('accounts')">Ajustar</button>
+                  <button type="button" id="btnHomeAccountsAdjust" class="small secondary" onclick="openAppView('accounts')">Ajustar</button>
                   <div class="order-arrows">
                     <button type="button" onclick="moveOrderItem('home','home_accounts',-1)" title="Subir">↑</button>
                     <button type="button" onclick="moveOrderItem('home','home_accounts',1)" title="Bajar">↓</button>
@@ -1251,7 +1240,7 @@
         <!-- MÓDULO 6: BOT TELEGRAM & MI PLAN -->
         <section id="view-bot" class="app-view" style="display:none;">
           <div id="saasBotPlanBox" style="display:none; margin-bottom:14px;">
-            <div class="card" style="margin-bottom:12px;">
+            <div class="card" id="tgBotCard" style="margin-bottom:12px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
                 <strong>1. Bot de Telegram Privado</strong>
                 <button type="button" id="tgToggleGuideBtn" class="small secondary" style="display:none;" onclick="toggleTelegramSetupGuide()">+ Vincular otro</button>
@@ -1465,6 +1454,7 @@
                   <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                   <span>Compartir app</span>
                 </button>
+                <button type="button" class="secondary" onclick="startOnboardingTour(true)">Ver guía rápida</button>
                 <button type="button" class="secondary" onclick="downloadBackup()">Descargar Respaldo JSON</button>
                 <button type="button" class="secondary" id="cfgSecurityBtn" onclick="openSecurityModal()">Ver Logs de Seguridad</button>
               </div>
@@ -1559,20 +1549,22 @@
 
             <!-- Subtab Cuentas -->
             <div id="cfg-sub-accounts" class="cfg-subpane" style="display:none;">
-              <div class="form-grid">
-                <div>
-                  <label>Nueva cuenta (Zelle, PayPal, Banco...)</label>
-                  <input id="cfgAccName" type="text" placeholder="Ej. Zelle / Banesco / PayPal" onkeydown="if(event.key==='Enter'){event.preventDefault();cfgAddAccount();}" />
-                </div>
-                <div>
-                  <label>Moneda</label>
-                  <select id="cfgAccCurrency">
-                    <option value="USD">Dólares ($)</option>
-                    <option value="Bs">Bolívares (Bs)</option>
-                  </select>
-                </div>
-                <div class="full" style="display:flex; gap:8px; flex-wrap:wrap;">
-                  <button type="button" onclick="cfgAddAccount()">Agregar Cuenta</button>
+              <div class="card-subblock" id="cfgAccAddCard">
+                <div class="form-grid">
+                  <div>
+                    <label>Nueva cuenta (Zelle, PayPal, Banco...)</label>
+                    <input id="cfgAccName" type="text" placeholder="Ej. Zelle / Banesco / PayPal" onkeydown="if(event.key==='Enter'){event.preventDefault();cfgAddAccount();}" />
+                  </div>
+                  <div>
+                    <label>Moneda</label>
+                    <select id="cfgAccCurrency">
+                      <option value="USD">Dólares ($)</option>
+                      <option value="Bs">Bolívares (Bs)</option>
+                    </select>
+                  </div>
+                  <div class="full" style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" id="btnCfgAddAccount" onclick="cfgAddAccount()">Agregar Cuenta</button>
+                  </div>
                 </div>
               </div>
               <hr class="section-divider" />
@@ -1702,6 +1694,25 @@
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button type="button" class="secondary" style="flex:1;" onclick="closeAppModal()">Cancelar</button>
         <button type="button" id="appModalConfirmBtn" style="flex:1;" onclick="submitAppModal()">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tutorial interactivo paso a paso (Overlay + Recorte iluminado + Tooltip) -->
+  <div id="tourOverlay" class="tour-overlay" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+    <div id="tourBackdropFallback" class="tour-backdrop-fallback" onclick="skipOnboardingTour()"></div>
+    <div id="tourSpotlight" class="tour-spotlight"></div>
+    <div id="tourHitArea" class="tour-hit-area" onclick="advanceOnboardingTour()" title="Toca para continuar"></div>
+    <div id="tourTooltip" class="tour-tooltip">
+      <div class="tour-tooltip-top">
+        <span id="tourStepPill" class="tour-step-pill">Paso 1 de 6</span>
+        <button type="button" class="tour-skip-btn" onclick="skipOnboardingTour()">Saltar</button>
+      </div>
+      <h3 id="tourTitle" class="tour-title"></h3>
+      <p id="tourDesc" class="tour-desc"></p>
+      <div class="tour-footer">
+        <span class="tour-tap-hint">Toca lo iluminado</span>
+        <button type="button" class="small" id="tourNextBtn" onclick="advanceOnboardingTour()">Siguiente →</button>
       </div>
     </div>
   </div>
