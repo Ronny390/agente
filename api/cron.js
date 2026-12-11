@@ -51,7 +51,10 @@ async function cronHandler(req, res, customDeps = {}) {
 
   const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
-  if (!botToken || (!multiTenant && !chatId)) {
+  const dryRun = customDeps.dryRun !== undefined
+    ? Boolean(customDeps.dryRun)
+    : /[?&]dryRun=(1|true)/i.test(String(req.url || ''));
+  if (!dryRun && (!botToken || (!multiTenant && !chatId))) {
     res.statusCode = 500;
     res.end('Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID');
     return;
@@ -74,6 +77,7 @@ async function cronHandler(req, res, customDeps = {}) {
       const users = await deps.tenantStore.listUsers(deps.tenantOpts);
       let processedUsers = 0;
       let sentMessagesCount = 0;
+      let skippedCount = 0;
       const today = todayCaracasISO();
       const activeUsers = users.filter((u) => {
         const license = isLicenseActive(u);
@@ -87,34 +91,42 @@ async function cronHandler(req, res, customDeps = {}) {
         const results = await Promise.allSettled(batch.map(async (user) => {
           const chats = Array.isArray(user.telegramChatIds) ? user.telegramChatIds : [];
           let state = await deps.tenantStore.loadUserLedger(user.id, deps.tenantOpts);
-          let changed = false;
-          if (bcv && bcv.ok) {
+          if (!dryRun) {
+            let changed = false;
+            if (bcv && bcv.ok) {
+              state = engine.setBcvRate(state, bcv.rate, bcv.source);
+              changed = true;
+            }
+            if (Number(state.parallelRate) > 0 && par && par.ok) {
+              state = engine.setParallelRate(state, par.rate, par.source);
+              changed = true;
+            }
+            if (changed) {
+              await deps.tenantStore.saveUserLedger(user.id, state, deps.tenantOpts);
+            }
+          } else if (bcv && bcv.ok) {
             state = engine.setBcvRate(state, bcv.rate, bcv.source);
-            changed = true;
-          }
-          if (Number(state.parallelRate) > 0 && par && par.ok) {
-            state = engine.setParallelRate(state, par.rate, par.source);
-            changed = true;
-          }
-          if (changed) {
-            await deps.tenantStore.saveUserLedger(user.id, state, deps.tenantOpts);
           }
 
           const message = buildScheduledMessageForState(state, today);
           if (!message) {
             return { sentOk: 0, skipped: true };
           }
+          if (dryRun) {
+            return { sentOk: chats.length, skipped: false };
+          }
           const sendResults = await Promise.all(
             chats.map(targetChatId => deps.sendTelegramMessage(botToken, targetChatId, message))
           );
           const sentOk = sendResults.filter(s => s && s.ok).length;
-          return { sentOk };
+          return { sentOk, skipped: false };
         }));
 
         results.forEach((r, idx) => {
           if (r.status === 'fulfilled') {
             processedUsers += 1;
             sentMessagesCount += r.value.sentOk;
+            if (r.value.skipped) skippedCount += 1;
           } else {
             console.error(`Error en cron para usuario ${batch[idx].id}:`, r.reason && r.reason.message);
           }
@@ -125,37 +137,50 @@ async function cronHandler(req, res, customDeps = {}) {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({
         ok: true,
+        dryRun,
         multiTenant: true,
         bcvSynced: Boolean(bcv && bcv.ok),
+        bcvRate: bcv && bcv.ok ? bcv.rate : 0,
         processedUsers,
-        sentMessagesCount
+        sentMessagesCount: dryRun ? 0 : sentMessagesCount,
+        wouldSendCount: sentMessagesCount,
+        skippedCount
       }));
       return;
     }
 
     let state = await deps.storage.loadLedgerAsync();
-    let changed = false;
-    if (bcv && bcv.ok) {
+    if (!dryRun) {
+      let changed = false;
+      if (bcv && bcv.ok) {
+        state = engine.setBcvRate(state, bcv.rate, bcv.source);
+        changed = true;
+      }
+      if (Number(state.parallelRate) > 0 && par && par.ok) {
+        state = engine.setParallelRate(state, par.rate, par.source);
+        changed = true;
+      }
+      if (changed) {
+        await deps.storage.saveLedgerAsync(state);
+      }
+    } else if (bcv && bcv.ok) {
       state = engine.setBcvRate(state, bcv.rate, bcv.source);
-      changed = true;
-    }
-    if (Number(state.parallelRate) > 0 && par && par.ok) {
-      state = engine.setParallelRate(state, par.rate, par.source);
-      changed = true;
-    }
-    if (changed) {
-      await deps.storage.saveLedgerAsync(state);
     }
 
     const message = buildScheduledMessageForState(state, todayCaracasISO());
-    const sent = message ? await deps.sendTelegramMessage(botToken, chatId, message) : { ok: false, skipped: true };
+    const sent = (!dryRun && message)
+      ? await deps.sendTelegramMessage(botToken, chatId, message)
+      : { ok: false, skipped: !message };
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({
       ok: true,
+      dryRun,
       bcvSynced: Boolean(bcv && bcv.ok),
-      sent: Boolean(sent && sent.ok),
+      bcvRate: bcv && bcv.ok ? bcv.rate : 0,
+      sent: Boolean(!dryRun && sent && sent.ok),
+      wouldSend: Boolean(message),
       skipped: !message
     }));
   } catch (err) {

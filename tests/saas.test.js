@@ -736,7 +736,31 @@ async function run() {
     assert.strictEqual(dlRes.linkedUserId, dlUser.id);
     assert.ok(dlRes.reply.includes('vinculada automáticamente'));
 
-    console.log('✅ Auto-provisión Admin invisible, deep-link /start CODIGO, diagnóstico Webhook y rate limit pasaron');
+    // 14. Simulación segura de Cron desde Panel Admin (dryRun=true por defecto no manda mensajes reales)
+    const cronSentLogs = [];
+    const cronAdminHandler = createRequestHandler(null, {
+      saasMode: true,
+      forceLocalTenants: true,
+      saasDir: path.join(tmpDir, 'saas_auto'),
+      securityDir: path.join(tmpDir, 'sec_auto'),
+      authSecret,
+      encryptionSecret: encSecret,
+      adminPin: 'AdminAuto*99',
+      adminPhone: '04125892149',
+      fetchBcvRateFn: async () => ({ ok: true, rate: 105, source: 'mock-bcv' }),
+      sendTelegramFn: async (_tok, cid, msg) => {
+        cronSentLogs.push({ cid, msg });
+        return { ok: true };
+      }
+    });
+    const simCronRes = await invoke(cronAdminHandler, 'POST', '/api/admin/cron/test', {}, autoAdmHeaders);
+    assert.strictEqual(simCronRes.status, 200);
+    const simCronData = JSON.parse(simCronRes.raw);
+    assert.strictEqual(simCronData.dryRun, true);
+    assert.strictEqual(simCronData.sentMessagesCount, 0);
+    assert.strictEqual(cronSentLogs.length, 0);
+
+    console.log('✅ Auto-provisión Admin invisible, deep-link /start CODIGO, Cron dry-run, diagnóstico Webhook y rate limit pasaron');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

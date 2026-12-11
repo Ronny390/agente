@@ -2798,6 +2798,11 @@ function renderQuickStartBanner() {
   // Reemplazado por la guía interactiva Spotlight (#tourOverlay)
 }
 
+function toggleTelegramManageMode(forceOpen) {
+  window._tgManagePanelOpen = forceOpen !== undefined ? Boolean(forceOpen) : !window._tgManagePanelOpen;
+  renderSaasUserUi();
+}
+
 function toggleTelegramSetupGuide(forceOpen) {
   const guide = document.getElementById('tgSetupGuide');
   const btn = document.getElementById('tgToggleGuideBtn');
@@ -2872,13 +2877,25 @@ function renderSaasUserUi() {
   }
 
   const chats = Array.isArray(u.telegramChatIds) ? u.telegramChatIds : [];
+  const setupCard = document.getElementById('tgBotCard');
+  const connectedBar = document.getElementById('saasTgConnectedBar');
+  const connectedCount = document.getElementById('saasTgConnectedCount');
+  const closeManageBtn = document.getElementById('tgCloseManageBtn');
   const tgToggleBtn = document.getElementById('tgToggleGuideBtn');
   const tgSetupGuide = document.getElementById('tgSetupGuide');
   if (chats.length === 0) {
+    window._tgManagePanelOpen = false;
+    if (setupCard) setupCard.style.display = 'block';
+    if (connectedBar) connectedBar.style.display = 'none';
+    if (closeManageBtn) closeManageBtn.style.display = 'none';
     document.getElementById('saasLinkedChatsList').innerHTML = '<div class="subtitle">Sin chats vinculados aún.</div>';
     if (tgToggleBtn) tgToggleBtn.style.display = 'none';
     if (tgSetupGuide) tgSetupGuide.style.display = 'block';
   } else {
+    if (setupCard) setupCard.style.display = window._tgManagePanelOpen ? 'block' : 'none';
+    if (connectedBar) connectedBar.style.display = 'flex';
+    if (connectedCount) connectedCount.textContent = chats.length === 1 ? '(1 chat)' : `(${chats.length} chats)`;
+    if (closeManageBtn) closeManageBtn.style.display = 'inline-flex';
     document.getElementById('saasLinkedChatsList').innerHTML = `
       <div class="status-row" style="margin-bottom:0;">
         <span style="font-size:0.85rem;"><span class="ok" style="font-weight:700;">✓ Telegram conectado</span></span>
@@ -3607,19 +3624,40 @@ async function syncAdminTelegramWebhook() {
   }, 'Conectando...');
 }
 
-async function testAdminCron() {
+async function testAdminCron(dryRun = true) {
   return withBtnLock('admTestCron', async () => {
     try {
-      const res = await api('/api/admin/cron/test', 'POST', {});
+      const res = await api('/api/admin/cron/test', 'POST', { dryRun: Boolean(dryRun) });
       const box = document.getElementById('adminTelegramStatus');
+      const bcvTxt = res.bcvSynced ? `Sí (${fmtNum(res.bcvRate)} Bs/$)` : 'No consultada';
+      const lines = [
+        res.dryRun ? '🧪 Simulación de Cron (no se envió ningún mensaje):' : '📣 Cron ejecutado y enviado:',
+        `• Tasa BCV: ${bcvTxt}`,
+        `• Usuarios activos revisados: ${res.processedUsers ?? 0}`,
+        res.dryRun
+          ? `• Mensajes que se enviarían hoy: ${res.wouldSendCount ?? 0}`
+          : `• Mensajes enviados ahora: ${res.sentMessagesCount ?? 0}`,
+        `• Omitidos por preferencias: ${res.skippedCount ?? 0}`
+      ];
       if (box) {
-        box.textContent = `Cron ejecutado: ${JSON.stringify(res)}`;
+        box.textContent = lines.join('\n');
       }
-      showToast('Prueba de Cron ejecutada.', 'success');
+      showToast(res.dryRun ? 'Simulación de Cron completada (sin envíos).' : 'Cron diario enviado.', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }
-  }, 'Ejecutando...');
+  }, dryRun ? 'Simulando...' : 'Enviando...');
+}
+
+function confirmRunAdminCron() {
+  openAppModal({
+    title: 'Enviar Cron diario ahora',
+    subtitle: 'Esto sincronizará el BCV y enviará mensajes reales de resumen diario por Telegram a todos los clientes activos con Check-in encendido.',
+    confirmLabel: 'Sí, enviar ahora',
+    onConfirm: async () => {
+      await testAdminCron(false);
+    }
+  });
 }
 
 async function refreshAdminSecurityLogs() {

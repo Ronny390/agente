@@ -859,9 +859,12 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             return sendJson(res, 200, { ok: true, targetUrl, info: infoRes });
           }
           if (req.method === 'POST' && pathname === '/api/admin/cron/test') {
+            const body = await readJsonBody(req);
+            const dryRun = body.dryRun !== false;
             const cronSec = (process.env.CRON_SECRET || '').trim();
             const mockReq = {
               method: 'GET',
+              url: dryRun ? '/api/cron?dryRun=1' : '/api/cron',
               headers: cronSec ? { authorization: `Bearer ${cronSec}` } : {}
             };
             let capturedRaw = '';
@@ -873,11 +876,18 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             await cronHandler(mockReq, mockRes, {
               multiTenant: true,
               tenantOpts,
+              dryRun,
+              ...(options.fetchBcvRateFn ? { fetchBcvRate: options.fetchBcvRateFn } : {}),
+              ...(options.sendTelegramFn ? { sendTelegramMessage: options.sendTelegramFn } : {}),
               skipSecurityLog: true
             });
             let parsed = { ok: mockRes.statusCode === 200 };
             try { parsed = JSON.parse(capturedRaw || '{}'); } catch (_) {}
-            await security.appendSecurityLog('ADMIN_CRON_TESTED', `Cron probado desde Panel Admin (status ${mockRes.statusCode})`, securityOpts);
+            await security.appendSecurityLog(
+              dryRun ? 'ADMIN_CRON_SIMULATED' : 'ADMIN_CRON_SENT',
+              `Cron ${dryRun ? 'simulado' : 'enviado'} desde Panel Admin (status ${mockRes.statusCode})`,
+              securityOpts
+            );
             return sendJson(res, mockRes.statusCode, parsed);
           }
           return sendJson(res, 404, { error: 'Ruta de administrador no encontrada.' });

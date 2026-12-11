@@ -395,7 +395,8 @@
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" class="small secondary" onclick="loadAdminTelegramStatus()">Ver estado</button>
             <button type="button" class="small" onclick="syncAdminTelegramWebhook()">Conectar Webhook aquí</button>
-            <button type="button" class="small secondary" onclick="testAdminCron()">Probar Cron</button>
+            <button type="button" class="small secondary" onclick="testAdminCron(true)">Simular Cron (sin enviar)</button>
+            <button type="button" class="small secondary" onclick="confirmRunAdminCron()">Enviar Cron ahora</button>
           </div>
         </div>
         <div id="adminTelegramStatus" class="bot-box" style="min-height:auto; font-family:var(--font-sans); line-height:1.5;">Pulsa "Ver estado" para consultar Telegram.</div>
@@ -1242,8 +1243,11 @@
           <div id="saasBotPlanBox" style="display:none; margin-bottom:14px;">
             <div class="card" id="tgBotCard" style="margin-bottom:12px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                <strong>1. Bot de Telegram Privado</strong>
-                <button type="button" id="tgToggleGuideBtn" class="small secondary" style="display:none;" onclick="toggleTelegramSetupGuide()">+ Vincular otro</button>
+                <strong>Bot de Telegram Privado</strong>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" id="tgToggleGuideBtn" class="small secondary" style="display:none;" onclick="toggleTelegramSetupGuide()">+ Vincular otro</button>
+                  <button type="button" id="tgCloseManageBtn" class="small secondary" style="display:none;" onclick="toggleTelegramManageMode(false)">Listo</button>
+                </div>
               </div>
               <div id="saasLinkedChatsList" style="margin-bottom:8px;"></div>
               <div id="tgSetupGuide">
@@ -1260,7 +1264,7 @@
             </div>
 
             <div class="card" style="margin-bottom:12px;">
-              <strong style="display:block; margin-bottom:6px;">2. Tu Plan y Clave IA de Gemini (BYOK)</strong>
+              <strong style="display:block; margin-bottom:6px;">Tu Plan y Clave IA de Gemini (BYOK)</strong>
               <div id="saasPlanSummaryText" class="subtitle" style="margin-bottom:10px;">—</div>
               <div id="saasByokWrap" style="display:none;">
                 <div id="saasGeminiConfiguredRow" class="status-row" style="display:none;">
@@ -1295,7 +1299,7 @@
             </div>
 
             <div class="card">
-              <strong style="display:block; margin-bottom:8px;">3. Renovar o Mejorar Plan (Mensual o Anual)</strong>
+              <strong style="display:block; margin-bottom:8px;">Renovar o Mejorar Plan (Mensual o Anual)</strong>
               <div id="saasBillingInstructionsBox" class="bot-box" style="min-height:auto; margin-bottom:12px; font-family:var(--font-sans); line-height:1.55;">Cargando datos de pago...</div>
               <div class="form-grid">
                 <div>
@@ -1376,7 +1380,7 @@
               <div>
                 <label>Monto ref. (opcional)</label>
                 <div style="display:flex; gap:6px;">
-                  <input id="remAmount" type="text" inputmode="decimal" placeholder="0" style="flex:1;" />
+                  <input id="remAmount" type="text" inputmode="decimal" placeholder="0" style="flex:1; min-width:0;" />
                   <select id="remCurrency" style="width:82px;">
                     <option value="USD">USD</option>
                     <option value="Bs">Bs</option>
@@ -1399,6 +1403,11 @@
               <button class="secondary" onclick="loadCheckin()">Ver Check-in</button>
               <button class="secondary" onclick="loadBotAdviceUI()">Ver Consejo</button>
             </div>
+          </div>
+
+          <div id="saasTgConnectedBar" class="status-row" style="display:none; margin-top:12px;">
+            <span style="font-size:0.84rem;"><span class="ok" style="font-weight:700;">✓ Bot de Telegram conectado</span> <span id="saasTgConnectedCount" class="subtitle" style="display:inline;"></span></span>
+            <button type="button" class="small secondary" onclick="toggleTelegramManageMode(true)">Gestionar vínculo</button>
           </div>
         </section>
 
