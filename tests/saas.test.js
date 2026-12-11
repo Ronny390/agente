@@ -673,7 +673,70 @@ async function run() {
     }, { 'x-forwarded-for': '203.0.113.9' });
     assert.strictEqual(sixthReq.status, 429);
     assert.strictEqual(JSON.parse(sixthReq.raw).code, 'RATE_LIMITED');
-    console.log('✅ Auto-provisión Admin invisible y rate limit de solicitudes pasaron');
+
+    // 12. Diagnóstico y sincronización de Webhook de Telegram desde Panel Admin
+    let syncedTargetUrl = '';
+    const whHandler = createRequestHandler(null, {
+      saasMode: true,
+      forceLocalTenants: true,
+      saasDir: path.join(tmpDir, 'saas_auto'),
+      securityDir: path.join(tmpDir, 'sec_auto'),
+      authSecret,
+      encryptionSecret: encSecret,
+      adminPin: 'AdminAuto*99',
+      adminPhone: '04125892149',
+      botToken: 'bot-token-demo',
+      getWebhookInfoFn: async () => ({
+        ok: true,
+        data: { result: { url: syncedTargetUrl || 'https://viejo.vercel.app/api/webhook', pending_update_count: 2 } }
+      }),
+      setWebhookFn: async (_tok, url) => {
+        syncedTargetUrl = url;
+        return { ok: true, result: true };
+      }
+    });
+    const whCheckRes = await invoke(whHandler, 'GET', '/api/admin/telegram/webhook', null, {
+      ...autoAdmHeaders,
+      host: 'mi-app-finanzas.onrender.com'
+    });
+    assert.strictEqual(whCheckRes.status, 200);
+    const whCheckData = JSON.parse(whCheckRes.raw);
+    assert.strictEqual(whCheckData.configured, true);
+    assert.strictEqual(whCheckData.expectedUrl, 'https://mi-app-finanzas.onrender.com/api/webhook');
+    assert.strictEqual(whCheckData.info.data.result.url, 'https://viejo.vercel.app/api/webhook');
+
+    const whSyncRes = await invoke(whHandler, 'POST', '/api/admin/telegram/webhook/sync', {}, {
+      ...autoAdmHeaders,
+      host: 'mi-app-finanzas.onrender.com'
+    });
+    assert.strictEqual(whSyncRes.status, 200);
+    const whSyncData = JSON.parse(whSyncRes.raw);
+    assert.strictEqual(whSyncData.ok, true);
+    assert.strictEqual(whSyncData.targetUrl, 'https://mi-app-finanzas.onrender.com/api/webhook');
+    assert.strictEqual(whSyncData.info.data.result.url, 'https://mi-app-finanzas.onrender.com/api/webhook');
+
+    // 13. Vinculación automática de Telegram en 1 toque via /start CODIGO (deep link t.me/bot?start=CODIGO)
+    const dlOpts = { forceLocal: true, baseDir: path.join(tmpDir, 'saas_auto') };
+    const dlUser = await tenantStore.createUser({
+      name: 'DeepLink User',
+      phone: '04147778899',
+      pin: 'Deep*2026',
+      planTier: 'basic',
+      planStatus: 'active',
+      activeDays: 30
+    }, dlOpts);
+    const dlRes = await processTelegramUpdate(
+      { message: { chat: { id: 88776655 }, text: `/start ${dlUser.linkCode}` } },
+      { botToken: 'tok', multiTenant: true, tenantOpts: dlOpts },
+      {
+        tenantStore,
+        sendMessage: async () => ({ ok: true })
+      }
+    );
+    assert.strictEqual(dlRes.linkedUserId, dlUser.id);
+    assert.ok(dlRes.reply.includes('vinculada automáticamente'));
+
+    console.log('✅ Auto-provisión Admin invisible, deep-link /start CODIGO, diagnóstico Webhook y rate limit pasaron');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

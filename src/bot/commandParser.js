@@ -103,13 +103,22 @@ function formatSummaryText(summary, projection = null) {
   lines.push(`📌 Compromisos pendientes: $${f(commitmentsTotal)} (Plan: $${f(summary.plannedPendingUsd)} | Reserva: $${f(summary.houseReservedUsd)}${summary.fixedPendingThisMonthUsd > 0 ? ` | Fijos: $${f(summary.fixedPendingThisMonthUsd)}` : ''})`);
   lines.push(`🎯 Fondo de reserva / Metas: $${f(summary.goalsSavedUsd)}`);
   lines.push(`✅ *Saldo disponible:* $${f(summary.realAvailableUsd)}`);
+  if (summary.commitmentShortfallUsd > 0) {
+    lines.push(`⚠️ *Por cubrir para compromisos:* $${f(summary.commitmentShortfallUsd)}`);
+  }
   if (summary.fixedMonthlyTotalUsd > 0) {
     lines.push(`📅 Compromisos fijos mensuales: $${f(summary.fixedPendingThisMonthUsd)} pend. (de $${f(summary.fixedMonthlyTotalUsd)}/mes)`);
   }
   lines.push('');
   lines.push(`🤝 Cuentas por cobrar: ~$${f(summary.receivablesUsd)}`);
+  if (summary.payablesUsd > 0) {
+    lines.push(`🔴 Debes (préstamos): ~$${f(summary.payablesUsd)}`);
+  }
   const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
   lines.push(`💼 Capital en ${bizName} por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
+  if (Array.isArray(summary.dueAlerts) && summary.dueAlerts.length > 0) {
+    lines.push(`⏰ Alertas pendientes (hoy/vencidas): ${summary.dueAlerts.length} (escribe /alertas)`);
+  }
 
   return lines.join('\n');
 }
@@ -191,11 +200,14 @@ function handleNaturalQuery(state, text) {
         'Puedes escribir directo sin `/` indicando cuenta:',
         '• `gaste 500bs bdv almuerzo` o `/gasto 500bs bdv almuerzo`',
         '• `ingreso 20$ binance venta` o `/ingreso 20$ binance venta`',
+        '• `vendi 6$ bdv 3 helados` o `/vendi 6$ bdv 3 helados`',
+        '• `fie 6$ ana 3 helados` o `/fie 6$ ana 3 helados`',
         '• `cambiar 20$ binance a bdv` o `/transferir 20$ binance bdv`',
-        '• `preste 10$ efectivo Carlos` o `/preste 10$ efectivo Carlos`',
+        '• `preste 10$ efectivo Carlos` o `/debo 20$ maria`',
+        '• `/recordar 2026-12-15 cobrar 20$ a Luis`',
         '',
-        'Consultas rápidas:',
-        '• `saldo`, `egresos del mes`, `compromisos`, `tasa bcv`, `cuentas`, `cashea`, `cuentas por cobrar`',
+        'Consultas y análisis:',
+        '• `saldo`, `egresos del mes`, `cuentas por cobrar`, `alertas`, `/consejo`',
         '• `/proyeccion` · `/bcv` · `/tasa monto` · `/paralelo monto` · `/dashboard`',
         '',
         `Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`
@@ -218,7 +230,7 @@ function handleNaturalQuery(state, text) {
     return { state, reply: lines.join('\n') };
   }
 
-  if (/\d/.test(lower) || /(agregar|registrar|nueva compra|pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|inverti|ahorrar|guardar|financiamiento|consejo|recomiendas|me alcanza|apartar|cuanto tengo que)/.test(lower)) {
+  if (/\d/.test(lower) || /(agregar|registrar|nueva compra|pagaron|cobre|gaste|compre|pague|deposite|transferi|recibi|preste|vendi|fie|debo|inverti|ahorrar|guardar|financiamiento|consejo|recomiendas|me alcanza|apartar|cuanto tengo que|recuerda|recordar)/.test(lower)) {
     return null;
   }
 
@@ -278,14 +290,33 @@ function handleNaturalQuery(state, text) {
     };
   }
 
-  if (/(quien me debe|prestamo|cobrar|cuentas por cobrar)/.test(lower)) {
-    if (summary.openLoans.length === 0) {
-      return { state, reply: '🤝 No tienes cuentas por cobrar abiertas en este momento.' };
+  if (/(quien me debe|prestamo|cobrar|cuentas por cobrar|a quien le debo|deudas personales|fiado)/.test(lower)) {
+    const rec = summary.openReceivables || [];
+    const pay = summary.openPayables || [];
+    if (rec.length === 0 && pay.length === 0) {
+      return { state, reply: '🤝 No tienes préstamos, fiados ni deudas personales abiertas.' };
     }
-    const list = summary.openLoans
-      .map(l => `• ${l.personName}: ${f(l.remainingAccount)} ${l.currency}`)
-      .join('\n');
-    return { state, reply: `🤝 Cuentas por cobrar (~$${f(summary.receivablesUsd)}):\n${list}` };
+    const blocks = [];
+    if (rec.length > 0) {
+      const recList = rec.map(l => {
+        const tag = l.kind === 'business_credit' ? '[Fiado negocio] ' : '';
+        const due = l.dueDate ? ` · vence ${l.dueDate}` : '';
+        return `• ${tag}${l.personName}: ${f(l.remainingAccount)} ${l.currency}${due}`;
+      }).join('\n');
+      blocks.push(`🟢 *Te deben (~$${f(summary.receivablesUsd)}):*\n${recList}`);
+    }
+    if (pay.length > 0) {
+      const payList = pay.map(l => {
+        const due = l.dueDate ? ` · vence ${l.dueDate}` : '';
+        return `• ${l.personName}: ${f(l.remainingAccount)} ${l.currency}${due}`;
+      }).join('\n');
+      blocks.push(`🔴 *Debes (~$${f(summary.payablesUsd)}):*\n${payList}`);
+    }
+    return { state, reply: blocks.join('\n\n') };
+  }
+
+  if (/(alertas|recordatorios|que toca hoy)/.test(lower)) {
+    return { state, reply: formatRemindersReply(summary) };
   }
 
   if (/(saldo|cuanto tengo|disponible|resumen|libre|liquidez|balance|flujo|como voy)/.test(lower)) {
@@ -293,6 +324,159 @@ function handleNaturalQuery(state, text) {
   }
 
   return null;
+}
+
+function formatRemindersReply(summary) {
+  const f = engine.formatMoneyVE;
+  const alerts = summary.dueAlerts || [];
+  const pending = summary.reminders || [];
+  if (alerts.length === 0 && pending.length === 0) {
+    return '⏰ No tienes recordatorios ni fechas de cobro/pago próximas. Puedes crear uno así:\n`/recordar 2026-12-15 cobrar 20$ a Luis`';
+  }
+  const lines = ['⏰ *Recordatorios y Fechas*'];
+  for (const r of pending.slice(0, 8)) {
+    const amt = r.amount > 0 ? ` (${f(r.amount)} ${r.currency || 'USD'})` : '';
+    lines.push(`• ${r.dueDate}: ${r.title}${amt}`);
+  }
+  const dueLoans = alerts.filter(a => a.source === 'loan');
+  for (const l of dueLoans.slice(0, 6)) {
+    lines.push(`• ${l.dueDate}: ${l.title} — ${f(l.amount)} ${l.currency}`);
+  }
+  return lines.join('\n');
+}
+
+function parseCommandSalePaidNow(state, tokens) {
+  const parsed = extractAmountAndAccount(tokens, state.accounts);
+  if (!parsed) return null;
+  const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
+  const desc = parsed.restTokens.join(' ').trim() || `Venta ${bizName}`;
+  const unitsMatch = desc.match(/^(\d+)\s+/);
+  const stockUnitsSold = unitsMatch ? parseInt(unitsMatch[1], 10) : 0;
+  const next = engine.recordBusinessSale(state, {
+    accountId: parsed.accountId,
+    amount: parsed.amount,
+    inputCurrency: parsed.inputCurrency || undefined,
+    description: desc,
+    stockUnitsSold,
+    paidNow: true
+  });
+  const summary = engine.getFinancialSummary(next);
+  return {
+    state: next,
+    reply: `✅ Venta en *${bizName}* registrada (${desc}).\nCapital por recuperar: $${engine.formatMoneyVE(summary.chpa.capitalInvestedPendingUsd)} · Ganancia neta: $${engine.formatMoneyVE(summary.chpa.netProfitUsd)}.`
+  };
+}
+
+function parseCommandCreditSale(state, tokens) {
+  if (!Array.isArray(tokens) || tokens.length < 2) return null;
+  const amtParsed = parseAmountToken(tokens[0]);
+  let idx = 1;
+  let amount = amtParsed.amount;
+  let inputCurrency = amtParsed.inputCurrency;
+  if (!inputCurrency && tokens[1]) {
+    const u = String(tokens[1]).toLowerCase();
+    if (u === 'bs' || u === 'bolivares') { amount = engine.parseMoney(tokens[0]); inputCurrency = 'Bs'; idx = 2; }
+    else if (u === '$' || u === 'usd' || u === 'dolares') { amount = engine.parseMoney(tokens[0]); inputCurrency = 'USD'; idx = 2; }
+  }
+  if (!(amount > 0)) return null;
+  const rest = tokens.slice(idx).filter(t => !STOPWORDS.has(normalizeToken(t)));
+  let dueDate = null;
+  const last = rest[rest.length - 1];
+  if (last && /^\d{4}-\d{2}-\d{2}$/.test(last)) {
+    dueDate = rest.pop();
+  }
+  const personName = rest[0] || '';
+  if (!personName) return null;
+  const desc = rest.slice(1).join(' ').trim() || 'Venta fiada';
+  const unitsMatch = desc.match(/^(\d+)\s+/);
+  const stockUnitsSold = unitsMatch ? parseInt(unitsMatch[1], 10) : 0;
+  const next = engine.recordBusinessSale(state, {
+    amount,
+    inputCurrency: inputCurrency || 'USD',
+    description: desc,
+    personName,
+    dueDate,
+    stockUnitsSold,
+    paidNow: false
+  });
+  const summary = engine.getFinancialSummary(next);
+  const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
+  const dueTxt = dueDate ? ` · vence ${dueDate}` : '';
+  return {
+    state: next,
+    reply: `📝 Fiado de *${bizName}* registrado: *${personName}* debe ${engine.formatMoneyVE(amount)} ${inputCurrency || 'USD'} (${desc}${dueTxt}).\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
+  };
+}
+
+function parseCommandPayable(state, tokens) {
+  if (!Array.isArray(tokens) || tokens.length < 2) return null;
+  const withAcc = extractAmountAndAccount(tokens, state.accounts);
+  if (withAcc) {
+    const person = withAcc.restTokens.filter(t => !STOPWORDS.has(normalizeToken(t))).join(' ').trim();
+    if (!person) return null;
+    const next = engine.recordLoan(state, {
+      direction: 'payable',
+      personName: person,
+      accountId: withAcc.accountId,
+      amount: withAcc.amount,
+      inputCurrency: withAcc.inputCurrency || undefined
+    });
+    const summary = engine.getFinancialSummary(next);
+    return {
+      state: next,
+      reply: `🔴 Deuda registrada: debes a *${person}* (ingresó a tu cuenta).\nTotal que debes: ~$${engine.formatMoneyVE(summary.payablesUsd)}.`
+    };
+  }
+  const amtParsed = parseAmountToken(tokens[0]);
+  if (!(amtParsed.amount > 0)) return null;
+  const person = tokens.slice(1).filter(t => !STOPWORDS.has(normalizeToken(t))).join(' ').trim();
+  if (!person) return null;
+  const next = engine.recordLoan(state, {
+    direction: 'payable',
+    personName: person,
+    accountId: null,
+    amount: amtParsed.amount,
+    inputCurrency: amtParsed.inputCurrency || 'USD'
+  });
+  const summary = engine.getFinancialSummary(next);
+  return {
+    state: next,
+    reply: `🔴 Deuda directa registrada: debes *${engine.formatMoneyVE(amtParsed.amount)} ${amtParsed.inputCurrency || 'USD'}* a *${person}*.\nTotal que debes: ~$${engine.formatMoneyVE(summary.payablesUsd)}.`
+  };
+}
+
+function parseCommandReminder(state, tokens) {
+  if (!Array.isArray(tokens) || tokens.length < 2) return null;
+  const cleaned = tokens.filter(t => !STOPWORDS.has(normalizeToken(t)));
+  const dateTok = cleaned.find(t => /^\d{4}-\d{2}-\d{2}$/.test(t) || /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t));
+  if (!dateTok) return null;
+  let dueDate = dateTok;
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(dateTok)) {
+    const [dd, mm, yyyy] = dateTok.split('/');
+    dueDate = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
+  const rest = cleaned.filter(t => t !== dateTok);
+  let amount = 0;
+  let currency = 'USD';
+  const titleParts = [];
+  for (const tok of rest) {
+    const parsedAmt = parseAmountToken(tok);
+    if (amount === 0 && parsedAmt.amount > 0 && parsedAmt.inputCurrency) {
+      amount = parsedAmt.amount;
+      currency = parsedAmt.inputCurrency;
+    } else {
+      titleParts.push(tok);
+    }
+  }
+  const title = titleParts.join(' ').trim();
+  if (!title) return null;
+  const lowTitle = title.toLowerCase();
+  const remType = /(cobrar|me debe|paga)/.test(lowTitle) ? 'collect' : (/(pagar|debo|vence)/.test(lowTitle) ? 'pay' : 'general');
+  const next = engine.addReminder(state, { title, dueDate, type: remType, amount, currency });
+  return {
+    state: next,
+    reply: `⏰ Recordatorio guardado para *${dueDate}*: ${title}${amount > 0 ? ` (${engine.formatMoneyVE(amount)} ${currency})` : ''}.`
+  };
 }
 
 /**
@@ -389,6 +573,30 @@ function handleBotCommand(state, rawText) {
           reply: `🤝 Cuenta por cobrar registrada (${personName}).\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
         };
       }
+    }
+
+    if (firstNorm === 'vendi') {
+      const res = parseCommandSalePaidNow(state, parts.slice(1));
+      if (res) return res;
+    }
+
+    if (firstNorm === 'fie') {
+      const res = parseCommandCreditSale(state, parts.slice(1));
+      if (res) return res;
+    }
+
+    if (firstNorm === 'debo' || firstNorm === 'mepresto') {
+      const res = parseCommandPayable(state, parts.slice(1));
+      if (res) return res;
+    }
+
+    if (firstNorm === 'recordar' || firstNorm === 'recuerdame') {
+      const res = parseCommandReminder(state, parts.slice(1));
+      if (res) return res;
+    }
+
+    if (firstNorm === 'consejo') {
+      return { state, reply: engine.buildSmartAdviceText(state) };
     }
 
     if ((firstNorm === 'tasa' || firstNorm === 'bcv') && parts.length === 2) {
@@ -554,6 +762,38 @@ function handleBotCommand(state, rawText) {
       state: next,
       reply: `🤝 Cuenta por cobrar registrada a ${personName}.\nTotal por cobrar: ~$${engine.formatMoneyVE(summary.receivablesUsd)}.`
     };
+  }
+
+  if (cmd === '/vendi') {
+    const res = parseCommandSalePaidNow(state, parts.slice(1));
+    if (res) return res;
+    return { state, reply: `Uso: /vendi 6$ bdv 3 helados (Cuentas: ${formatAccountsHint(state.accounts)})` };
+  }
+
+  if (cmd === '/fie') {
+    const res = parseCommandCreditSale(state, parts.slice(1));
+    if (res) return res;
+    return { state, reply: 'Uso: /fie 6$ NombreCliente producto [YYYY-MM-DD]' };
+  }
+
+  if (cmd === '/debo') {
+    const res = parseCommandPayable(state, parts.slice(1));
+    if (res) return res;
+    return { state, reply: `Uso: /debo 20$ Maria  o  /debo 20$ bdv Maria (si entró a tu cuenta)` };
+  }
+
+  if (cmd === '/recordar') {
+    const res = parseCommandReminder(state, parts.slice(1));
+    if (res) return res;
+    return { state, reply: 'Uso: /recordar 2026-12-15 [20$] Cobrar a Luis' };
+  }
+
+  if (cmd === '/alertas' || cmd === '/recordatorios') {
+    return { state, reply: formatRemindersReply(engine.getFinancialSummary(state)) };
+  }
+
+  if (cmd === '/consejo') {
+    return { state, reply: engine.buildSmartAdviceText(state) };
   }
 
   return {

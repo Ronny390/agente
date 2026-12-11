@@ -2,14 +2,34 @@ const https = require('https');
 const { formatSummaryText } = require('./commandParser');
 const engine = require('../core/financeEngine');
 
+function buildAlertsSectionLines(alerts) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return [];
+  const f = engine.formatMoneyVE;
+  const lines = ['⏰ *Recordatorios y fechas pendientes:*'];
+  for (const a of alerts.slice(0, 6)) {
+    const tag = a.overdue ? '🔴 Vencido' : (a.dueToday ? '🟠 Hoy' : '🟡 Mañana');
+    const amtTxt = a.amount > 0 ? ` — ${f(a.amount)} ${a.currency || 'USD'}` : '';
+    lines.push(`• ${tag} (${a.dueDate}): ${a.title}${amtTxt}`);
+  }
+  return lines;
+}
+
 /**
  * Genera el mensaje proactivo diario o de alerta para enviar por Telegram
- * (ej. preguntar si hubo gastos, recordar cuotas Cashea o fechas de cobro).
+ * (ej. preguntar si hubo gastos, recordar cuotas Cashea, fiados o recordatorios).
  */
-function buildDailyCheckInMessage(state, referenceDate) {
+function buildDailyCheckInMessage(state, referenceDate, options = {}) {
   const today = referenceDate || new Date().toISOString().slice(0, 10);
   const day = parseInt(today.slice(8, 10), 10);
-  const summary = engine.getFinancialSummary(state);
+  const summary = engine.getFinancialSummary(state, today);
+  const prefs = summary.botPreferences || { dailyCheckinEnabled: true, reminderAlertsEnabled: true, casheaAlertsEnabled: true };
+  const alerts = prefs.reminderAlertsEnabled !== false ? (summary.dueAlerts || []) : [];
+
+  if (options.alertsOnly) {
+    const alertLines = buildAlertsSectionLines(alerts);
+    if (alertLines.length === 0) return '';
+    return ['🔔 *Alertas del día — Billetera $ / Bs*', '', ...alertLines].join('\n');
+  }
 
   const lines = [
     '👋 *Corte diario — Billetera $ / Bs*',
@@ -27,8 +47,15 @@ function buildDailyCheckInMessage(state, referenceDate) {
     }
   }
 
+  if (alerts.length > 0) {
+    lines.push('');
+    lines.push(...buildAlertsSectionLines(alerts));
+  }
+
   const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea' };
-  const upcoming = modules.creditsEnabled ? summary.pendingInstallments.slice(0, 3) : [];
+  const upcoming = (prefs.casheaAlertsEnabled !== false && modules.creditsEnabled)
+    ? summary.pendingInstallments.slice(0, 3)
+    : [];
   if (upcoming.length > 0) {
     lines.push('');
     lines.push(`⏳ *Obligaciones próximas (${modules.creditLabel}):*`);
@@ -173,10 +200,34 @@ async function downloadTelegramFile(botToken, fileId) {
   };
 }
 
+function getTelegramWebhookInfo(botToken) {
+  if (!botToken) {
+    return Promise.resolve({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN' });
+  }
+  return telegramPostJson(botToken, 'getWebhookInfo', {}, 7000);
+}
+
+function setTelegramWebhook(botToken, url, secretToken = '') {
+  if (!botToken) {
+    return Promise.resolve({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN' });
+  }
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl.startsWith('https://')) {
+    return Promise.resolve({ ok: false, error: 'La URL del webhook debe iniciar con https://' });
+  }
+  const body = { url: cleanUrl };
+  if (secretToken && String(secretToken).trim()) {
+    body.secret_token = String(secretToken).trim();
+  }
+  return telegramPostJson(botToken, 'setWebhook', body, 8000);
+}
+
 module.exports = {
   buildDailyCheckInMessage,
   sendTelegramMessage,
   editTelegramMessage,
   answerCallbackQuery,
-  downloadTelegramFile
+  downloadTelegramFile,
+  getTelegramWebhookInfo,
+  setTelegramWebhook
 };

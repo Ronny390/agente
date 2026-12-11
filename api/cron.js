@@ -11,6 +11,18 @@ function todayCaracasISO() {
   return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+function buildScheduledMessageForState(state, today) {
+  const normalized = engine.normalizeLedger(state);
+  const prefs = normalized.botPreferences || { dailyCheckinEnabled: true, reminderAlertsEnabled: true };
+  if (prefs.dailyCheckinEnabled !== false) {
+    return buildDailyCheckInMessage(normalized, today);
+  }
+  if (prefs.reminderAlertsEnabled !== false) {
+    return buildDailyCheckInMessage(normalized, today, { alertsOnly: true });
+  }
+  return '';
+}
+
 async function cronHandler(req, res, customDeps = {}) {
   loadEnvFile();
 
@@ -88,7 +100,10 @@ async function cronHandler(req, res, customDeps = {}) {
             await deps.tenantStore.saveUserLedger(user.id, state, deps.tenantOpts);
           }
 
-          const message = buildDailyCheckInMessage(state, today);
+          const message = buildScheduledMessageForState(state, today);
+          if (!message) {
+            return { sentOk: 0, skipped: true };
+          }
           const sendResults = await Promise.all(
             chats.map(targetChatId => deps.sendTelegramMessage(botToken, targetChatId, message))
           );
@@ -132,12 +147,17 @@ async function cronHandler(req, res, customDeps = {}) {
       await deps.storage.saveLedgerAsync(state);
     }
 
-    const message = buildDailyCheckInMessage(state, todayCaracasISO());
-    const sent = await deps.sendTelegramMessage(botToken, chatId, message);
+    const message = buildScheduledMessageForState(state, todayCaracasISO());
+    const sent = message ? await deps.sendTelegramMessage(botToken, chatId, message) : { ok: false, skipped: true };
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ ok: true, bcvSynced: Boolean(bcv && bcv.ok), sent: Boolean(sent && sent.ok) }));
+    res.end(JSON.stringify({
+      ok: true,
+      bcvSynced: Boolean(bcv && bcv.ok),
+      sent: Boolean(sent && sent.ok),
+      skipped: !message
+    }));
   } catch (err) {
     console.error('Error en cron diario:', err);
     res.statusCode = 500;

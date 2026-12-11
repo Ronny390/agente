@@ -158,6 +158,66 @@ function formatDraftPreview(draft, accounts = null, state = null) {
     return lines.join('\n');
   }
 
+  if (draft.action === 'add_reminder') {
+    const typeMap = { collect: 'Cobrar / Por cobrar', pay: 'Pagar / Compromiso', general: 'Recordatorio general' };
+    const lines = [
+      '⏰ *Confirmar recordatorio*',
+      `• Qué recordar: *${escapeMd(draft.title || 'Recordatorio')}*`,
+      `• Fecha: *${formatDateDisplay(draft.dueDate)}*`,
+      `• Tipo: ${typeMap[draft.type] || typeMap.general}`
+    ];
+    if (Number(draft.amount || 0) > 0) {
+      lines.push(`• Monto ref.: *${f(draft.amount)} ${draft.currency || 'USD'}*`);
+    }
+    if (draft.note) {
+      lines.push(`• Nota: ${escapeMd(draft.note)}`);
+    }
+    lines.push('');
+    lines.push('¿Confirmas agendar este recordatorio?');
+    return lines.join('\n');
+  }
+
+  if (draft.action === 'business_sale') {
+    const lines = [
+      `🏪 *Venta de ${escapeMd(bizLabel)}*`,
+      `• Monto: *${f(draft.amount)} ${cur}*`,
+      `• Producto / Detalle: *${escapeMd(draft.description || `Venta ${bizLabel}`)}*`
+    ];
+    if (Number(draft.stockUnitsSold || 0) > 0) {
+      lines.push(`• Unidades descontadas del stock: *${draft.stockUnitsSold}*`);
+    }
+    if (draft.paidNow === true) {
+      lines.push('• Pago: *Ahora (Contado)*');
+      lines.push(`• Cuenta destino: *${accLabel}*`);
+    } else if (draft.paidNow === false) {
+      lines.push('• Pago: *Paga después (Fiado / Por cobrar)*');
+      lines.push(`• Cliente: *${escapeMd(draft.personName || 'Cliente')}*`);
+      if (draft.dueDate) {
+        lines.push(`• Fecha de cobro: *${formatDateDisplay(draft.dueDate)}*`);
+      }
+    } else {
+      lines.push('• Pago: _Por definir (¿Contado o Fiado?)_');
+      if (draft.personName) {
+        lines.push(`• Cliente: ${escapeMd(draft.personName)}`);
+      }
+    }
+    if (draft.date) {
+      lines.push(`• Fecha: *${formatDateDisplay(draft.date)}*`);
+    }
+    if (draft.note) {
+      lines.push(`• Nota: ${escapeMd(draft.note)}`);
+    }
+    lines.push('');
+    if (draft.paidNow === null || draft.paidNow === undefined) {
+      lines.push('👇 ¿Pagó ahora o paga después (fiado)?');
+    } else if (draft.paidNow === true && !draft.accountId) {
+      lines.push('👇 Elige en qué cuenta entró el pago:');
+    } else {
+      lines.push('¿Confirmas registrar esta venta?');
+    }
+    return lines.join('\n');
+  }
+
   if (draft.action === 'ambiguous_movement') {
     const items = Array.isArray(draft.items) ? draft.items : [];
     const lines = ['🤔 *¿Es ingreso o gasto?*'];
@@ -204,18 +264,23 @@ function formatDraftPreview(draft, accounts = null, state = null) {
     return lines.join('\n');
   }
 
+  const isPayableLoan = draft.action === 'loan' && draft.direction === 'payable';
   const titleByAction = {
     expense: '💸 *Confirmar gasto*',
     income: draft.isChpaReturn ? `🌽 *Confirmar retorno ${escapeMd(bizLabel)}*` : '💰 *Confirmar ingreso*',
     chpa_investment: `🌽 *Confirmar inversión en ${escapeMd(bizLabel)}*`,
-    loan: '🤝 *Confirmar préstamo dado*',
+    loan: isPayableLoan ? '🧾 *Confirmar deuda (Me prestaron)*' : '🤝 *Confirmar préstamo dado*',
     set_balance: '🏦 *Confirmar saldo de cuenta*'
   };
+
+  const loanAccText = isPayableLoan && draft.noAccount
+    ? 'Sin mover cuenta (solo anotar deuda)'
+    : accLabel;
 
   const lines = [
     titleByAction[draft.action] || '📝 *Confirmar movimiento*',
     `• Monto: *${f(draft.amount)} ${cur}*`,
-    `• Cuenta: *${accLabel}*`
+    `• Cuenta: *${draft.action === 'loan' ? loanAccText : accLabel}*`
   ];
 
   if (draft.date && draft.action !== 'set_balance') {
@@ -251,7 +316,10 @@ function formatDraftPreview(draft, accounts = null, state = null) {
     lines.push(`• Reparto: ${tramoLabels[draft.payScheduleId] || escapeMd(draft.payScheduleId)}`);
   }
   if (draft.action === 'loan') {
-    lines.push(`• Persona: ${escapeMd(draft.personName)}`);
+    lines.push(`• ${draft.direction === 'payable' ? 'Acreedor' : 'Persona'}: ${escapeMd(draft.personName)}`);
+    if (draft.dueDate) {
+      lines.push(`• Fecha límite: *${formatDateDisplay(draft.dueDate)}*`);
+    }
   }
   if (draft.description && draft.action !== 'set_balance' && draft.action !== 'loan') {
     lines.push(`• Detalle: ${escapeMd(draft.description)}`);
@@ -260,7 +328,8 @@ function formatDraftPreview(draft, accounts = null, state = null) {
   }
 
   lines.push('');
-  lines.push(draft.accountId ? '¿Confirmas registrar este movimiento?' : '👇 Elige en qué cuenta registrarlo:');
+  const needsAccNow = draftRequiresAccount(draft) && !draft.accountId;
+  lines.push(!needsAccNow ? '¿Confirmas registrar este movimiento?' : '👇 Elige en qué cuenta registrarlo:');
   return lines.join('\n');
 }
 
@@ -291,19 +360,57 @@ function buildAccountPickerRows(draftId, accounts = null) {
   ];
 }
 
-function draftRequiresAccount(action) {
-  return action !== 'set_bcv_rate' && action !== 'add_goal' && action !== 'add_fixed_expense' && action !== 'add_cashea';
+function draftRequiresAccount(draftOrAction) {
+  const action = typeof draftOrAction === 'string'
+    ? draftOrAction
+    : (draftOrAction && draftOrAction.action);
+  if (
+    !action ||
+    action === 'set_bcv_rate' ||
+    action === 'add_goal' ||
+    action === 'add_fixed_expense' ||
+    action === 'add_cashea' ||
+    action === 'add_reminder'
+  ) {
+    return false;
+  }
+  if (typeof draftOrAction === 'object' && draftOrAction) {
+    if (action === 'business_sale') {
+      return draftOrAction.paidNow === true;
+    }
+    if (action === 'loan' && draftOrAction.direction === 'payable' && draftOrAction.noAccount) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) {
   if (forceAccountPicker) {
     const rows = buildAccountPickerRows(draft.id, accounts);
+    if (draft.action === 'loan' && draft.direction === 'payable') {
+      rows.push([{ text: '📝 Sin mover cuenta (solo deuda)', callback_data: `draft:no_account:${draft.id}` }]);
+    }
     const footer = [{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }];
-    if (draft.accountId || draft.action === 'ambiguous_movement') {
+    if (draft.accountId || draft.noAccount || draft.action === 'ambiguous_movement') {
       footer.unshift({ text: '⬅️ Volver', callback_data: `draft:back:${draft.id}` });
     }
     rows.push(footer);
     return { inline_keyboard: rows };
+  }
+
+  if (draft.action === 'business_sale' && (draft.paidNow === null || draft.paidNow === undefined)) {
+    return {
+      inline_keyboard: [
+        [
+          { text: '💵 Pagó ahora', callback_data: `draft:biz_paid:${draft.id}:now` },
+          { text: '📝 Paga después (Fiado)', callback_data: `draft:biz_paid:${draft.id}:later` }
+        ],
+        [
+          { text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }
+        ]
+      ]
+    };
   }
 
   if (draft.action === 'ambiguous_movement') {
@@ -321,8 +428,11 @@ function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) 
     };
   }
 
-  if (draftRequiresAccount(draft.action) && !draft.accountId) {
+  if (draftRequiresAccount(draft) && !draft.accountId) {
     const rows = buildAccountPickerRows(draft.id, accounts);
+    if (draft.action === 'loan' && draft.direction === 'payable') {
+      rows.push([{ text: '📝 Sin mover cuenta (solo deuda)', callback_data: `draft:no_account:${draft.id}` }]);
+    }
     rows.push([{ text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }]);
     return { inline_keyboard: rows };
   }
@@ -333,6 +443,13 @@ function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) 
       { text: '❌ Cancelar', callback_data: `draft:cancel:${draft.id}` }
     ]
   ];
+
+  if (draft.action === 'business_sale') {
+    rows.push([{
+      text: draft.paidNow ? '📝 Cambiar a Paga después (Fiado)' : '💵 Cambiar a Pagó ahora',
+      callback_data: `draft:biz_paid:${draft.id}:${draft.paidNow ? 'later' : 'now'}`
+    }]);
+  }
 
   const hasBsExpense = (
     (draft.action === 'expense' && resolveAccountCurrency(draft.accountId, accounts) === 'Bs') ||
@@ -346,7 +463,7 @@ function buildDraftKeyboard(draft, forceAccountPicker = false, accounts = null) 
     }]);
   }
 
-  if (draftRequiresAccount(draft.action)) {
+  if (draftRequiresAccount(draft) || (draft.action === 'loan' && draft.direction === 'payable')) {
     rows.push([{ text: '🔄 Cambiar cuenta', callback_data: `draft:pick_account:${draft.id}` }]);
   }
 
@@ -494,16 +611,68 @@ function executeDraftAction(state, draft) {
     };
   }
 
-  if (draft.action === 'loan') {
-    const next = engine.recordLoan(state, {
-      personName: draft.personName,
-      accountId: draft.accountId,
+  if (draft.action === 'add_reminder') {
+    const next = engine.addReminder(state, {
+      title: draft.title,
+      dueDate: draft.dueDate,
+      type: draft.type || 'general',
+      amount: draft.amount || 0,
+      currency: draft.currency || 'USD',
+      note: draft.note || ''
+    });
+    const amtTxt = Number(draft.amount || 0) > 0 ? ` (*${f(draft.amount)} ${draft.currency || 'USD'}*)` : '';
+    return {
+      next,
+      message: `⏰ Recordatorio agendado para el *${formatDateDisplay(draft.dueDate)}*: ${escapeMd(draft.title)}${amtTxt}.`
+    };
+  }
+
+  if (draft.action === 'business_sale') {
+    const next = engine.recordBusinessSale(state, {
+      accountId: draft.paidNow ? draft.accountId : null,
       amount: draft.amount,
       inputCurrency: draft.inputCurrency || undefined,
+      description: draft.description,
+      stockUnitsSold: draft.stockUnitsSold || 0,
+      paidNow: Boolean(draft.paidNow),
+      personName: draft.personName || 'Cliente',
+      dueDate: draft.dueDate || null,
       note: draft.note || '',
       date: draft.date || undefined
     });
     const summary = engine.getFinancialSummary(next);
+    const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
+    if (draft.paidNow) {
+      return {
+        next,
+        message: `🏪 Venta de *${escapeMd(bizName)}* registrada de contado (${formatDateDisplay(draft.date)}): ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nCapital pendiente: *$${f(summary.chpa.capitalInvestedPendingUsd)}* · Ganancia neta: *$${f(summary.chpa.netProfitUsd)}*.`
+      };
+    }
+    return {
+      next,
+      message: `📝 Fiado de *${escapeMd(bizName)}* anotado (${formatDateDisplay(draft.date)}) para *${escapeMd(draft.personName || 'Cliente')}*: ${escapeMd(draft.description)} (${f(draft.amount)} ${draft.inputCurrency || ''}).\nTotal por cobrar: *~$${f(summary.receivablesUsd)}*.`
+    };
+  }
+
+  if (draft.action === 'loan') {
+    const direction = draft.direction === 'payable' ? 'payable' : 'receivable';
+    const next = engine.recordLoan(state, {
+      direction,
+      personName: draft.personName,
+      accountId: draft.noAccount ? null : draft.accountId,
+      amount: draft.amount,
+      inputCurrency: draft.inputCurrency || undefined,
+      note: draft.note || '',
+      dueDate: draft.dueDate || null,
+      date: draft.date || undefined
+    });
+    const summary = engine.getFinancialSummary(next);
+    if (direction === 'payable') {
+      return {
+        next,
+        message: `🧾 Deuda registrada (${formatDateDisplay(draft.date)}) con ${escapeMd(draft.personName)}.\nTotal que debes: *~$${f(summary.payablesUsd)}*.`
+      };
+    }
     return {
       next,
       message: `🤝 Préstamo registrado (${formatDateDisplay(draft.date)}) a ${escapeMd(draft.personName)}.\nTotal por cobrar: *~$${f(summary.receivablesUsd)}*.`
@@ -755,6 +924,34 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
     return { ignored: false, draft };
   }
 
+  if (action === 'biz_paid') {
+    draft.paidNow = extra === 'now';
+    if (!draft.paidNow) {
+      draft.accountId = null;
+    }
+    await activeStorage.saveDraftAsync(draft, localLedgerPath);
+    await deps.answerCallbackQuery(
+      botToken,
+      callbackQuery.id,
+      draft.paidNow ? 'Pagó ahora (elige cuenta si falta)' : 'Anotado como fiado (paga después)'
+    );
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
+      replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
+    });
+    return { ignored: false, draft };
+  }
+
+  if (action === 'no_account') {
+    draft.noAccount = true;
+    draft.accountId = null;
+    await activeStorage.saveDraftAsync(draft, localLedgerPath);
+    await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Sin mover cuenta bancaria');
+    await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
+      replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
+    });
+    return { ignored: false, draft };
+  }
+
   if (action === 'set_type') {
     if (extra !== 'income' && extra !== 'expense') {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Tipo no válido');
@@ -815,6 +1012,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
       return { ignored: false, invalidAccount: true };
     }
     draft.accountId = extra;
+    draft.noAccount = false;
     if (!draft.inputCurrency) {
       draft.inputCurrency = matchedAcc.currency === 'USD' ? 'USD' : 'Bs';
     }
@@ -834,7 +1032,15 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
   }
 
   if (action === 'confirm') {
-    if (draftRequiresAccount(draft.action) && !draft.accountId) {
+    if (draft.action === 'business_sale' && (draft.paidNow === null || draft.paidNow === undefined)) {
+      await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Indica si pagó ahora o paga después');
+      await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
+        replyMarkup: buildDraftKeyboard(draft, false, tenantAccounts)
+      });
+      return { ignored: false };
+    }
+
+    if (draftRequiresAccount(draft) && !draft.accountId) {
       await deps.answerCallbackQuery(botToken, callbackQuery.id, 'Primero elige una cuenta');
       await deps.editMessage(botToken, chatId, messageId, formatDraftPreview(draft, tenantAccounts, loadedState), {
         replyMarkup: buildDraftKeyboard(draft, true, tenantAccounts)
@@ -844,7 +1050,7 @@ async function handleCallbackQuery(callbackQuery, config, deps) {
 
     let state = loadedState || await activeStorage.loadLedgerAsync(localLedgerPath);
 
-    if (state.bcvRate <= 0 && draftRequiresAccount(draft.action) && draft.action !== 'set_balance') {
+    if (state.bcvRate <= 0 && draftRequiresAccount(draft) && draft.action !== 'set_balance') {
       const bcv = await deps.fetchBcvRate();
       if (bcv.ok) {
         state = engine.setBcvRate(state, bcv.rate, bcv.source);
@@ -895,8 +1101,11 @@ async function handleIncomingMessage(msg, config, deps) {
   let effectiveConfig = config;
 
   if (multiTenant) {
-    if (!hasPhoto && lowerCmd.startsWith('/vincular')) {
-      const code = text.split(/\s+/)[1] || '';
+    const startDeepMatch = !hasPhoto
+      ? text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{4,24})$/i)
+      : null;
+    if (startDeepMatch || (!hasPhoto && /^\/vincular(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text))) {
+      const code = startDeepMatch ? startDeepMatch[1] : (text.split(/\s+/)[1] || '');
       if (!code) {
         const reply = 'Usa `/vincular TU_CODIGO` (el código de 6 caracteres que ves en tu Panel Web → Bot Telegram).';
         const sent = await deps.sendMessage(botToken, chatId, reply);
@@ -904,7 +1113,7 @@ async function handleIncomingMessage(msg, config, deps) {
       }
       try {
         const linkedUser = await deps.tenantStore.linkTelegramChatByCode(code, chatId, tenantOpts);
-        const reply = `✅ *¡Cuenta vinculada a ${escapeMd(linkedUser.name)}!*\nPlan: *${escapeMd(linkedUser.planTier)}*\nYa puedes usar \`/gasto\`, \`/ingreso\`, \`/saldo\` o \`/ayuda\`.`;
+        const reply = `✅ *¡Cuenta vinculada automáticamente a ${escapeMd(linkedUser.name)}!*\nPlan: *${escapeMd(linkedUser.planTier)}*\nYa puedes usar \`/gasto\`, \`/ingreso\`, \`/saldo\`, \`/vendi\`, \`/fie\` o \`/ayuda\`.`;
         const sent = await deps.sendMessage(botToken, chatId, reply);
         return { ignored: false, sent, reply, linkedUserId: linkedUser.id };
       } catch (err) {
@@ -1054,8 +1263,8 @@ async function handleIncomingMessage(msg, config, deps) {
     activeGeminiKey = aiAccess.apiKey;
   } else if (!activeGeminiKey) {
     const reply = hasPhoto
-      ? '⚠️ Para leer comprobantes o facturas en foto se requiere `GEMINI_API_KEY`.'
-      : 'Sin API Gemini puedes escribir natural indicando cuenta, ej: `gaste 500bs bdv almuerzo`, `ingreso 20$ binance venta` o `cambiar 20$ binance a bdv`. Usa /ayuda para ver todos los formatos.';
+      ? '⚠️ Para leer comprobantes o facturas en foto se requiere `GEMINI_API_KEY` (Plan Pro).'
+      : 'Sin API Gemini puedes escribir natural indicando cuenta o usar comandos, ej:\n• `gaste 500bs bdv almuerzo`\n• `vendi 15$ binance 3 helados`\n• `fie 10$ maria helados`\n• `recordar 2026-12-20 cobrar maria`\n• `/consejo` o `/saldo` o `/ayuda`';
     const sent = await deps.sendMessage(botToken, chatId, reply);
     return { ignored: false, sent, reply };
   }

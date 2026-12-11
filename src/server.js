@@ -19,7 +19,12 @@ const {
 } = require('./security/cryptoVault');
 const { fetchBcvRate, fetchParallelRate } = require('./services/bcvService');
 const { handleBotCommand } = require('./bot/commandParser');
-const { buildDailyCheckInMessage, sendTelegramMessage } = require('./bot/telegramScaffold');
+const {
+  buildDailyCheckInMessage,
+  sendTelegramMessage,
+  getTelegramWebhookInfo,
+  setTelegramWebhook
+} = require('./bot/telegramScaffold');
 const security = require('./security/securityStore');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -366,9 +371,14 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/fixed/pay': (state, body) => engine.payFixedExpense(state, body),
     '/api/fixed/delete': (state, body) => engine.removeFixedExpense(state, body.fixedExpenseId),
     '/api/chpa/invest': (state, body) => engine.recordChpaInvestment(state, body),
+    '/api/business/sale': (state, body) => engine.recordBusinessSale(state, body),
     '/api/business/config': (state, body) => engine.setBusinessConfig(state, body),
     '/api/loans': (state, body) => engine.recordLoan(state, body),
     '/api/loans/repay': (state, body) => engine.recordLoanRepayment(state, body),
+    '/api/reminders/add': (state, body) => engine.addReminder(state, body),
+    '/api/reminders/done': (state, body) => engine.completeReminder(state, body.reminderId),
+    '/api/reminders/delete': (state, body) => engine.removeReminder(state, body.reminderId),
+    '/api/bot/preferences': (state, body) => engine.setBotPreferences(state, body),
     '/api/goals': (state, body) => engine.addSavingsGoal(state, body),
     '/api/goals/contribute': (state, body) => engine.contributeToGoal(state, body)
   };
@@ -797,6 +807,79 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             await tenantStore.deletePaymentRequest(body.requestId, tenantOpts);
             return sendJson(res, 200, { ok: true });
           }
+          const resolvePublicWebhookUrl = (incomingReq, overrideUrl = '') => {
+            const explicit = String(overrideUrl || '').trim();
+            if (explicit) return explicit;
+            const hdrs = (incomingReq && incomingReq.headers) || {};
+            const fwdHost = String(hdrs['x-forwarded-host'] || hdrs.host || '').split(',')[0].trim();
+            const hostGuess = fwdHost && !fwdHost.startsWith('127.') && !fwdHost.startsWith('localhost')
+              ? `https://${fwdHost}`
+              : '';
+            const renderUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+            const dashUrl = String(process.env.DASHBOARD_URL || '').trim().replace(/\/+$/, '');
+            const baseUrl = (renderUrl.startsWith('https://') ? renderUrl : '')
+              || hostGuess
+              || (dashUrl.startsWith('https://') ? dashUrl : '');
+            return baseUrl ? `${baseUrl}/api/webhook` : '';
+          };
+          if (req.method === 'GET' && pathname === '/api/admin/telegram/webhook') {
+            const admBotToken = String(options.botToken !== undefined ? options.botToken : (process.env.TELEGRAM_BOT_TOKEN || '')).trim();
+            const admWebhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+            const expectedUrl = resolvePublicWebhookUrl(req);
+            const getInfoFn = options.getWebhookInfoFn || getTelegramWebhookInfo;
+            const infoRes = admBotToken ? await getInfoFn(admBotToken) : { ok: false, error: 'Falta TELEGRAM_BOT_TOKEN' };
+            return sendJson(res, 200, {
+              configured: Boolean(admBotToken),
+              botUsername,
+              expectedUrl,
+              secretConfigured: Boolean(admWebhookSecret),
+              cronSecretConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+              info: infoRes
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/telegram/webhook/sync') {
+            const body = await readJsonBody(req);
+            const admBotToken = String(options.botToken !== undefined ? options.botToken : (process.env.TELEGRAM_BOT_TOKEN || '')).trim();
+            if (!admBotToken) {
+              return sendJson(res, 400, { error: 'Falta TELEGRAM_BOT_TOKEN en el servidor.', code: 'MISSING_BOT_TOKEN' });
+            }
+            const admWebhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+            const targetUrl = resolvePublicWebhookUrl(req, body.url);
+            if (!targetUrl.startsWith('https://')) {
+              return sendJson(res, 400, { error: 'La URL pública del webhook debe comenzar por https://', code: 'INVALID_WEBHOOK_URL' });
+            }
+            const setFn = options.setWebhookFn || setTelegramWebhook;
+            const getInfoFn = options.getWebhookInfoFn || getTelegramWebhookInfo;
+            const setRes = await setFn(admBotToken, targetUrl, admWebhookSecret);
+            if (!setRes || !setRes.ok) {
+              return sendJson(res, 502, { error: (setRes && (setRes.description || setRes.error)) || 'Telegram rechazó el webhook.', code: 'WEBHOOK_SYNC_FAILED' });
+            }
+            const infoRes = await getInfoFn(admBotToken);
+            await security.appendSecurityLog('ADMIN_WEBHOOK_SYNCED', `Webhook de Telegram sincronizado a ${targetUrl}`, securityOpts);
+            return sendJson(res, 200, { ok: true, targetUrl, info: infoRes });
+          }
+          if (req.method === 'POST' && pathname === '/api/admin/cron/test') {
+            const cronSec = (process.env.CRON_SECRET || '').trim();
+            const mockReq = {
+              method: 'GET',
+              headers: cronSec ? { authorization: `Bearer ${cronSec}` } : {}
+            };
+            let capturedRaw = '';
+            const mockRes = {
+              statusCode: 200,
+              setHeader() {},
+              end(chunk) { if (chunk) capturedRaw += String(chunk); }
+            };
+            await cronHandler(mockReq, mockRes, {
+              multiTenant: true,
+              tenantOpts,
+              skipSecurityLog: true
+            });
+            let parsed = { ok: mockRes.statusCode === 200 };
+            try { parsed = JSON.parse(capturedRaw || '{}'); } catch (_) {}
+            await security.appendSecurityLog('ADMIN_CRON_TESTED', `Cron probado desde Panel Admin (status ${mockRes.statusCode})`, securityOpts);
+            return sendJson(res, mockRes.statusCode, parsed);
+          }
           return sendJson(res, 404, { error: 'Ruta de administrador no encontrada.' });
         }
 
@@ -1196,6 +1279,30 @@ function createAppServer(dataFilePath = null, options = {}) {
   return http.createServer(createRequestHandler(dataFilePath, options));
 }
 
+async function ensureRenderTelegramWebhook() {
+  const renderUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  const botToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!renderUrl.startsWith('https://') || !botToken) return;
+  const expectedUrl = `${renderUrl}/api/webhook`;
+  const secret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  try {
+    const info = await getTelegramWebhookInfo(botToken);
+    const current = info && info.ok && info.data && info.data.result ? info.data.result : null;
+    if (current && current.url === expectedUrl && !current.last_error_message) {
+      console.log(`Telegram Webhook verificado: ${expectedUrl}`);
+      return;
+    }
+    const res = await setTelegramWebhook(botToken, expectedUrl, secret);
+    if (res && res.ok) {
+      console.log(`Telegram Webhook sincronizado automáticamente: ${expectedUrl}`);
+    } else {
+      console.warn('No se pudo auto-sincronizar Telegram Webhook:', res && (res.error || res.body));
+    }
+  } catch (err) {
+    console.warn('Error verificando Telegram Webhook al iniciar:', err.message);
+  }
+}
+
 if (require.main === module) {
   loadEnvFile();
   const port = Number(process.env.PORT) || 3000;
@@ -1204,6 +1311,7 @@ if (require.main === module) {
   server.listen(port, host, () => {
     const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`Asistente Financiero escuchando en http://${displayHost}:${port} (host ${host})`);
+    ensureRenderTelegramWebhook().catch(() => {});
   });
 }
 

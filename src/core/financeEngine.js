@@ -12,6 +12,12 @@ const DEFAULT_PAGO_MOVIL_CONFIG = {
   sameBankFree: false
 };
 
+const DEFAULT_BOT_PREFERENCES = {
+  dailyCheckinEnabled: true,
+  reminderAlertsEnabled: true,
+  casheaAlertsEnabled: true
+};
+
 const CATEGORIES = [
   'Casa',
   'Moto / Gasolina',
@@ -185,6 +191,8 @@ function createDefaultLedger(options = {}) {
     fixedExpenses: [],
     loans: [],
     goals: [],
+    reminders: [],
+    botPreferences: cloneState(DEFAULT_BOT_PREFERENCES),
     transactions: []
   };
 }
@@ -203,7 +211,23 @@ function normalizeLedger(state) {
   if (!Array.isArray(next.casheaDebts)) next.casheaDebts = [];
   if (!Array.isArray(next.plannedExpenses)) next.plannedExpenses = [];
   if (!Array.isArray(next.loans)) next.loans = [];
+  next.loans = next.loans.map(l => ({
+    ...l,
+    direction: l && l.direction === 'payable' ? 'payable' : 'receivable',
+    kind: l && l.kind === 'business_credit' ? 'business_credit' : 'money',
+    dueDate: (l && l.dueDate) || null
+  }));
   if (!Array.isArray(next.goals)) next.goals = [];
+  if (!Array.isArray(next.reminders)) next.reminders = [];
+  if (!next.botPreferences || typeof next.botPreferences !== 'object') {
+    next.botPreferences = cloneState(DEFAULT_BOT_PREFERENCES);
+  } else {
+    next.botPreferences = {
+      dailyCheckinEnabled: next.botPreferences.dailyCheckinEnabled !== false,
+      reminderAlertsEnabled: next.botPreferences.reminderAlertsEnabled !== false,
+      casheaAlertsEnabled: next.botPreferences.casheaAlertsEnabled !== false
+    };
+  }
   if (!Array.isArray(next.transactions)) next.transactions = [];
   if (!Number.isFinite(Number(next.parallelRate)) || Number(next.parallelRate) < 0) {
     next.parallelRate = 0;
@@ -764,6 +788,17 @@ function reconcileAccount(state, { accountId, realBalance, note = '', date }) {
 
   return next;
 }
+function applyChpaRecovery(next, amountUsd) {
+  const pendingCapital = round2(next.chpa.capitalInvestedPendingUsd);
+  const recovered = Math.min(round2(amountUsd), pendingCapital);
+  const profit = round2(amountUsd - recovered);
+
+  next.chpa.capitalInvestedPendingUsd = round2(pendingCapital - recovered);
+  next.chpa.totalRecoveredUsd = round2(next.chpa.totalRecoveredUsd + recovered);
+  next.chpa.netProfitUsd = round2(next.chpa.netProfitUsd + profit);
+  return { chpaCapitalRecoveredUsd: recovered, chpaProfitUsd: profit };
+}
+
 /**
  * Registra un ingreso (salario, cobro por tramo, venta de Cachapa u otro).
  */
@@ -775,6 +810,7 @@ function recordIncome(state, payload) {
     description = 'Ingreso registrado',
     payScheduleId = null,
     isChpaReturn = false,
+    stockUnitsSold = 0,
     rateType = 'bcv',
     date
   } = payload;
@@ -806,14 +842,15 @@ function recordIncome(state, payload) {
 
   let chpaCapitalRecoveredUsd = 0;
   let chpaProfitUsd = 0;
+  let unitsSold = 0;
   if (isChpaReturn) {
-    const pendingCapital = round2(next.chpa.capitalInvestedPendingUsd);
-    chpaCapitalRecoveredUsd = Math.min(conv.amountUsd, pendingCapital);
-    chpaProfitUsd = round2(conv.amountUsd - chpaCapitalRecoveredUsd);
-
-    next.chpa.capitalInvestedPendingUsd = round2(pendingCapital - chpaCapitalRecoveredUsd);
-    next.chpa.totalRecoveredUsd = round2(next.chpa.totalRecoveredUsd + chpaCapitalRecoveredUsd);
-    next.chpa.netProfitUsd = round2(next.chpa.netProfitUsd + chpaProfitUsd);
+    const rec = applyChpaRecovery(next, conv.amountUsd);
+    chpaCapitalRecoveredUsd = rec.chpaCapitalRecoveredUsd;
+    chpaProfitUsd = rec.chpaProfitUsd;
+    unitsSold = Number(stockUnitsSold) > 0 ? parseInt(stockUnitsSold, 10) : 0;
+    if (unitsSold > 0) {
+      next.chpa.stockUnits = Math.max(0, next.chpa.stockUnits - unitsSold);
+    }
   }
 
   next.transactions.unshift({
@@ -834,7 +871,8 @@ function recordIncome(state, payload) {
       payScheduleId,
       houseReservedAdded,
       chpaCapitalRecoveredUsd,
-      chpaProfitUsd
+      chpaProfitUsd,
+      stockUnitsSold: unitsSold
     },
     createdAt: new Date().toISOString()
   });
@@ -1454,70 +1492,250 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
   return next;
 }
 
+function normalizeOptionalDueDate(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const err = new Error('La fecha de recordatorio/vencimiento debe tener formato YYYY-MM-DD.');
+  err.code = 'INVALID_DATE';
+  throw err;
+}
+
+function resolveUnbankedAmount(state, amount, inputCurrency) {
+  const cleanAmt = assertPositiveAmount(amount);
+  const cur = inputCurrency === 'Bs' ? 'Bs' : 'USD';
+  const rate = Number(state.bcvRate) > 0 ? round2(state.bcvRate) : 0;
+  const pRate = Number(state.parallelRate) > 0 ? round2(state.parallelRate) : 0;
+  if (cur === 'USD') {
+    const amountBs = rate > 0 ? round2(cleanAmt * rate) : 0;
+    return {
+      currency: 'USD',
+      amountAccount: cleanAmt,
+      amountUsd: cleanAmt,
+      amountBs,
+      bcvRateUsed: rate,
+      parallelRateUsed: pRate,
+      rateType: 'bcv',
+      amountUsdParallel: pRate > 0 ? cleanAmt : 0
+    };
+  }
+  return {
+    currency: 'Bs',
+    amountAccount: cleanAmt,
+    amountUsd: rate > 0 ? round2(cleanAmt / rate) : 0,
+    amountBs: cleanAmt,
+    bcvRateUsed: rate,
+    parallelRateUsed: pRate,
+    rateType: 'bcv',
+    amountUsdParallel: pRate > 0 ? round2(cleanAmt / pRate) : 0
+  };
+}
+
 /**
- * Registra un préstamo dado a un amigo o familiar ($ en efectivo o Bs por transferencia).
+ * Registra una venta del negocio (contado o fiado / paga después).
  */
-function recordLoan(state, { personName, accountId, amount, inputCurrency, note = '', rateType = 'bcv', date }) {
+function recordBusinessSale(state, {
+  accountId = null,
+  amount,
+  inputCurrency = 'USD',
+  description = 'Venta',
+  stockUnitsSold = 0,
+  paidNow = true,
+  personName = '',
+  dueDate = null,
+  note = '',
+  rateType = 'bcv',
+  date
+} = {}) {
+  if (paidNow !== false) {
+    return recordIncome(state, {
+      accountId,
+      amount,
+      inputCurrency,
+      description: String(description || '').trim() || 'Venta de negocio',
+      isChpaReturn: true,
+      stockUnitsSold,
+      rateType,
+      date
+    });
+  }
+  const cleanClient = String(personName || '').trim() || 'Cliente fiado';
+  const cleanNote = String(note || description || '').trim();
+  return recordLoan(state, {
+    direction: 'receivable',
+    kind: 'business_credit',
+    personName: cleanClient,
+    accountId: null,
+    amount,
+    inputCurrency,
+    note: cleanNote,
+    dueDate,
+    stockUnitsSold,
+    rateType,
+    date
+  });
+}
+
+/**
+ * Registra un préstamo dado (Me deben), venta fiada de negocio (Me deben sin sacar saldo),
+ * o préstamo recibido (Me prestaron / Yo debo).
+ */
+function recordLoan(state, {
+  direction = 'receivable',
+  kind = 'money',
+  personName,
+  accountId = null,
+  amount,
+  inputCurrency = 'USD',
+  note = '',
+  dueDate = null,
+  stockUnitsSold = 0,
+  rateType = 'bcv',
+  date
+}) {
+  const dir = direction === 'payable' ? 'payable' : 'receivable';
+  const loanKind = (dir === 'receivable' && kind === 'business_credit') ? 'business_credit' : 'money';
+
   if (!personName || !String(personName).trim()) {
-    const err = new Error('Debes indicar a quién le prestaste el dinero.');
+    const err = new Error(
+      dir === 'payable'
+        ? 'Debes indicar a quién le debes el dinero.'
+        : 'Debes indicar a quién le prestaste o fiaste.'
+    );
     err.code = 'MISSING_PERSON';
     throw err;
   }
 
   const next = normalizeLedger(state);
-  const account = findAccount(next, accountId);
-  const effectiveCurrency = inputCurrency || account.currency;
-  const conv = resolveCurrencyConversion({
-    amount,
-    inputCurrency: effectiveCurrency,
-    accountCurrency: account.currency,
-    bcvRate: next.bcvRate,
-    parallelRate: next.parallelRate,
-    rateType
-  });
+  const cleanPerson = String(personName).trim();
+  const cleanNote = String(note || '').trim();
+  const cleanDueDate = normalizeOptionalDueDate(dueDate);
+  const txDate = date || todayISO();
+  const unitsSold = Number(stockUnitsSold) > 0 ? parseInt(stockUnitsSold, 10) : 0;
+  const businessName = (next.businessConfig && next.businessConfig.name) || 'Emprendimiento';
 
-  debitAccount(account, conv.amountAccount);
+  let account = null;
+  let effectiveCurrency = inputCurrency === 'Bs' ? 'Bs' : 'USD';
+  let conv = null;
 
+  if (loanKind === 'money' && dir === 'receivable') {
+    account = findAccount(next, accountId);
+    effectiveCurrency = inputCurrency || account.currency;
+    conv = resolveCurrencyConversion({
+      amount,
+      inputCurrency: effectiveCurrency,
+      accountCurrency: account.currency,
+      bcvRate: next.bcvRate,
+      parallelRate: next.parallelRate,
+      rateType
+    });
+    debitAccount(account, conv.amountAccount);
+  } else if (dir === 'payable' && accountId) {
+    account = findAccount(next, accountId);
+    effectiveCurrency = inputCurrency || account.currency;
+    conv = resolveCurrencyConversion({
+      amount,
+      inputCurrency: effectiveCurrency,
+      accountCurrency: account.currency,
+      bcvRate: next.bcvRate,
+      parallelRate: next.parallelRate,
+      rateType
+    });
+    creditAccount(account, conv.amountAccount);
+  } else {
+    conv = resolveUnbankedAmount(next, amount, effectiveCurrency);
+  }
+
+  if (loanKind === 'business_credit' && unitsSold > 0) {
+    next.chpa.stockUnits = Math.max(0, next.chpa.stockUnits - unitsSold);
+  }
+
+  const loanCurrency = account ? account.currency : conv.currency;
+  const loanId = createId('loan');
   next.loans.push({
-    id: createId('loan'),
-    personName: String(personName).trim(),
-    currency: account.currency,
+    id: loanId,
+    direction: dir,
+    kind: loanKind,
+    personName: cleanPerson,
+    currency: loanCurrency,
     principalAccount: conv.amountAccount,
     remainingAccount: conv.amountAccount,
     principalUsdSnapshot: conv.amountUsd,
-    note,
-    date: date || todayISO(),
+    note: cleanNote,
+    unitsSold,
+    date: txDate,
+    dueDate: cleanDueDate,
     status: 'open'
   });
 
-  next.transactions.unshift({
-    id: createId('tx'),
-    type: 'loan_given',
-    date: date || todayISO(),
-    accountId: account.id,
-    accountName: account.name,
-    currency: account.currency,
-    inputCurrency: effectiveCurrency,
-    amountAccount: -conv.amountAccount,
-    amountUsd: conv.amountUsd,
-    amountBs: conv.amountBs,
-    ...buildTxRateSnapshot(conv),
-    category: 'Cuentas por cobrar',
-    description: `Préstamo a ${String(personName).trim()}${note ? ` (${note})` : ''}`,
-    createdAt: new Date().toISOString()
-  });
+  if (loanKind === 'business_credit') {
+    next.transactions.unshift({
+      id: createId('tx'),
+      type: 'business_credit_sale',
+      date: txDate,
+      accountId: null,
+      accountName: businessName,
+      currency: loanCurrency,
+      inputCurrency: effectiveCurrency,
+      amountAccount: 0,
+      amountUsd: conv.amountUsd,
+      amountBs: conv.amountBs,
+      ...buildTxRateSnapshot(conv),
+      category: `Cuentas por cobrar (${businessName})`,
+      description: `Fiado ${businessName} a ${cleanPerson}${cleanNote ? ` (${cleanNote})` : ''}`,
+      meta: { loanId, unitsSold, dueDate: cleanDueDate },
+      createdAt: new Date().toISOString()
+    });
+  } else if (dir === 'payable') {
+    next.transactions.unshift({
+      id: createId('tx'),
+      type: account ? 'loan_received' : 'debt_recorded',
+      date: txDate,
+      accountId: account ? account.id : null,
+      accountName: account ? account.name : 'Deuda directa',
+      currency: loanCurrency,
+      inputCurrency: effectiveCurrency,
+      amountAccount: account ? conv.amountAccount : 0,
+      amountUsd: conv.amountUsd,
+      amountBs: conv.amountBs,
+      ...buildTxRateSnapshot(conv),
+      category: 'Deudas personales',
+      description: `Me prestó ${cleanPerson}${cleanNote ? ` (${cleanNote})` : ''}`,
+      meta: { loanId, dueDate: cleanDueDate },
+      createdAt: new Date().toISOString()
+    });
+  } else {
+    next.transactions.unshift({
+      id: createId('tx'),
+      type: 'loan_given',
+      date: txDate,
+      accountId: account.id,
+      accountName: account.name,
+      currency: account.currency,
+      inputCurrency: effectiveCurrency,
+      amountAccount: -conv.amountAccount,
+      amountUsd: conv.amountUsd,
+      amountBs: conv.amountBs,
+      ...buildTxRateSnapshot(conv),
+      category: 'Cuentas por cobrar',
+      description: `Préstamo a ${cleanPerson}${cleanNote ? ` (${cleanNote})` : ''}`,
+      meta: { loanId, dueDate: cleanDueDate },
+      createdAt: new Date().toISOString()
+    });
+  }
 
   return next;
 }
 
 /**
- * Registra cuando un amigo/familiar te paga total o parcialmente un préstamo.
+ * Registra abono/cobro de un préstamo dado o fiado, o abono/pago de una deuda que debes.
  */
-function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, rateType = 'bcv', date }) {
-  const next = cloneState(state);
+function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, isChpaReturn = null, rateType = 'bcv', date }) {
+  const next = normalizeLedger(state);
   const loan = next.loans.find(l => l.id === loanId && l.status === 'open');
   if (!loan) {
-    const err = new Error('Préstamo no encontrado o ya saldado.');
+    const err = new Error('Préstamo o deuda no encontrada o ya saldada.');
     err.code = 'LOAN_NOT_FOUND';
     throw err;
   }
@@ -1533,29 +1751,65 @@ function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, 
     rateType
   });
 
-  // Se descuenta del saldo pendiente en la moneda original del préstamo
+  // Se descuenta del saldo pendiente en la moneda original
   const repayInLoanCurrency = loan.currency === account.currency
     ? conv.amountAccount
     : (loan.currency === 'USD' ? conv.amountUsd : conv.amountBs);
 
   if (repayInLoanCurrency > round2(loan.remainingAccount + 0.01)) {
     const err = new Error(
-      `El pago (${round2(repayInLoanCurrency)} ${loan.currency}) supera la deuda pendiente (${loan.remainingAccount} ${loan.currency}).`
+      `El pago (${round2(repayInLoanCurrency)} ${loan.currency}) supera el saldo pendiente (${loan.remainingAccount} ${loan.currency}).`
     );
     err.code = 'OVERPAYMENT';
     throw err;
   }
 
+  const isPayable = loan.direction === 'payable';
+  const txDate = date || todayISO();
+
+  if (isPayable) {
+    debitAccount(account, conv.amountAccount);
+    loan.remainingAccount = round2(Math.max(0, loan.remainingAccount - repayInLoanCurrency));
+    if (loan.remainingAccount === 0) loan.status = 'closed';
+
+    next.transactions.unshift({
+      id: createId('tx'),
+      type: 'loan_payment',
+      date: txDate,
+      accountId: account.id,
+      accountName: account.name,
+      currency: account.currency,
+      inputCurrency: effectiveCurrency,
+      amountAccount: -conv.amountAccount,
+      amountUsd: conv.amountUsd,
+      amountBs: conv.amountBs,
+      ...buildTxRateSnapshot(conv),
+      category: 'Deudas personales',
+      description: `Pago a ${loan.personName}${loan.note ? ` (${loan.note})` : ''}`,
+      meta: { loanId: loan.id },
+      createdAt: new Date().toISOString()
+    });
+    return next;
+  }
+
   creditAccount(account, conv.amountAccount);
   loan.remainingAccount = round2(Math.max(0, loan.remainingAccount - repayInLoanCurrency));
-  if (loan.remainingAccount === 0) {
-    loan.status = 'closed';
+  if (loan.remainingAccount === 0) loan.status = 'closed';
+
+  const countAsBizReturn = isChpaReturn !== null ? Boolean(isChpaReturn) : loan.kind === 'business_credit';
+  const businessName = (next.businessConfig && next.businessConfig.name) || 'Emprendimiento';
+  let chpaCapitalRecoveredUsd = 0;
+  let chpaProfitUsd = 0;
+  if (countAsBizReturn) {
+    const rec = applyChpaRecovery(next, conv.amountUsd);
+    chpaCapitalRecoveredUsd = rec.chpaCapitalRecoveredUsd;
+    chpaProfitUsd = rec.chpaProfitUsd;
   }
 
   next.transactions.unshift({
     id: createId('tx'),
-    type: 'loan_repayment',
-    date: date || todayISO(),
+    type: countAsBizReturn ? 'chpa_income' : 'loan_repayment',
+    date: txDate,
     accountId: account.id,
     accountName: account.name,
     currency: account.currency,
@@ -1564,8 +1818,16 @@ function recordLoanRepayment(state, { loanId, accountId, amount, inputCurrency, 
     amountUsd: conv.amountUsd,
     amountBs: conv.amountBs,
     ...buildTxRateSnapshot(conv),
-    category: 'Cuentas por cobrar',
-    description: `Pago recibido de ${loan.personName}`,
+    category: countAsBizReturn ? `Retorno ${businessName}` : 'Cuentas por cobrar',
+    description: countAsBizReturn
+      ? `Cobro fiado de ${loan.personName}${loan.note ? ` (${loan.note})` : ''}`
+      : `Pago recibido de ${loan.personName}`,
+    meta: {
+      loanId: loan.id,
+      chpaCapitalRecoveredUsd,
+      chpaProfitUsd,
+      stockUnitsSold: 0
+    },
     createdAt: new Date().toISOString()
   });
 
@@ -1697,6 +1959,161 @@ function removeFixedExpense(state, fixedExpenseId) {
   return next;
 }
 
+function addReminder(state, { title, dueDate, type = 'general', amount = 0, currency = 'USD', note = '' } = {}) {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) {
+    const err = new Error('Debes indicar qué quieres que te recuerde el bot.');
+    err.code = 'MISSING_DESCRIPTION';
+    throw err;
+  }
+  const cleanDate = normalizeOptionalDueDate(dueDate) || todayISO();
+  const allowedTypes = new Set(['collect', 'pay', 'general']);
+  const remType = allowedTypes.has(type) ? type : 'general';
+  let amt = 0;
+  if (amount !== undefined && amount !== null && String(amount).trim() !== '' && Number(amount) !== 0) {
+    const parsed = parseMoney(amount);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      const err = new Error('El monto del recordatorio debe ser mayor o igual a 0.');
+      err.code = 'INVALID_AMOUNT';
+      throw err;
+    }
+    amt = round2(parsed);
+  }
+  const next = normalizeLedger(state);
+  next.reminders.push({
+    id: createId('rem'),
+    title: cleanTitle.slice(0, 100),
+    dueDate: cleanDate,
+    type: remType,
+    amount: amt,
+    currency: currency === 'Bs' ? 'Bs' : 'USD',
+    note: String(note || '').trim().slice(0, 120),
+    status: 'pending',
+    createdAt: todayISO()
+  });
+  return next;
+}
+
+function completeReminder(state, reminderId) {
+  const next = normalizeLedger(state);
+  const rem = next.reminders.find(r => r.id === reminderId);
+  if (!rem) {
+    const err = new Error('Recordatorio no encontrado.');
+    err.code = 'REMINDER_NOT_FOUND';
+    throw err;
+  }
+  rem.status = 'done';
+  rem.completedAt = todayISO();
+  return next;
+}
+
+function removeReminder(state, reminderId) {
+  const next = normalizeLedger(state);
+  const idx = next.reminders.findIndex(r => r.id === reminderId);
+  if (idx === -1) {
+    const err = new Error('Recordatorio no encontrado.');
+    err.code = 'REMINDER_NOT_FOUND';
+    throw err;
+  }
+  next.reminders.splice(idx, 1);
+  return next;
+}
+
+function setBotPreferences(state, { dailyCheckinEnabled, reminderAlertsEnabled, casheaAlertsEnabled } = {}) {
+  const next = normalizeLedger(state);
+  if (dailyCheckinEnabled !== undefined) next.botPreferences.dailyCheckinEnabled = Boolean(dailyCheckinEnabled);
+  if (reminderAlertsEnabled !== undefined) next.botPreferences.reminderAlertsEnabled = Boolean(reminderAlertsEnabled);
+  if (casheaAlertsEnabled !== undefined) next.botPreferences.casheaAlertsEnabled = Boolean(casheaAlertsEnabled);
+  return next;
+}
+
+function getDueAlerts(state, referenceDate = null) {
+  const next = normalizeLedger(state);
+  const refDate = referenceDate || todayISO();
+  const horizon = addDaysISO(refDate, 1);
+  const alerts = [];
+
+  for (const r of next.reminders || []) {
+    if (r.status !== 'pending' || !r.dueDate) continue;
+    if (r.dueDate <= horizon) {
+      alerts.push({
+        source: 'reminder',
+        id: r.id,
+        type: r.type || 'general',
+        title: r.title,
+        dueDate: r.dueDate,
+        overdue: r.dueDate < refDate,
+        dueToday: r.dueDate === refDate,
+        amount: round2(r.amount || 0),
+        currency: r.currency || 'USD'
+      });
+    }
+  }
+
+  for (const l of next.loans || []) {
+    if (l.status !== 'open' || !l.dueDate) continue;
+    if (l.dueDate <= horizon) {
+      const label = l.direction === 'payable'
+        ? `Pagar a ${l.personName}${l.note ? ` (${l.note})` : ''}`
+        : `Cobrar a ${l.personName}${l.note ? ` (${l.note})` : ''}`;
+      alerts.push({
+        source: 'loan',
+        id: l.id,
+        type: l.direction === 'payable' ? 'pay' : 'collect',
+        title: label,
+        dueDate: l.dueDate,
+        overdue: l.dueDate < refDate,
+        dueToday: l.dueDate === refDate,
+        amount: round2(l.remainingAccount || 0),
+        currency: l.currency || 'USD'
+      });
+    }
+  }
+
+  alerts.sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
+  return alerts;
+}
+
+function buildSmartAdviceText(state, referenceDate = null) {
+  const refDate = referenceDate || todayISO();
+  const summary = getFinancialSummary(state, refDate);
+  const proj = getFinancialProjection(state, refDate);
+  const f = formatMoneyVE;
+  const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
+  const lines = ['💡 *Diagnóstico Rápido y Consejos*'];
+
+  if (summary.commitmentShortfallUsd > 0) {
+    lines.push(`⚠️ Hoy tienes *$${f(summary.totalLiquidUsdEquivalent)}* líquidos, pero tus compromisos superan eso por *$${f(summary.commitmentShortfallUsd)}*. Prioriza cubrir cuotas próximas antes de gastar extra.`);
+  } else {
+    lines.push(`✅ Tienes *$${f(summary.realAvailableUsd)}* libres reales cubriendo tus compromisos actuales.`);
+  }
+
+  if (summary.receivablesUsd > 0) {
+    lines.push(`🤝 Tienes *~$${f(summary.receivablesUsd)}* por cobrar (${summary.openReceivables.length} registro(s)). Cobra eso para sumar liquidez sin endeudarte.`);
+  }
+  if (summary.payablesUsd > 0) {
+    lines.push(`🔴 Debes *~$${f(summary.payablesUsd)}* en préstamos personales (${summary.openPayables.length}). Aparta para saldarlo en fecha.`);
+  }
+  if (summary.chpa && (summary.chpa.totalInvestedUsd > 0 || summary.chpa.netProfitUsd > 0)) {
+    if (summary.chpa.capitalInvestedPendingUsd > 0) {
+      lines.push(`💼 *${bizName}:* falta recuperar *$${f(summary.chpa.capitalInvestedPendingUsd)}* de capital antes de ver ganancia neta.`);
+    } else {
+      lines.push(`💼 *${bizName}:* capital 100% recuperado · Ganancia neta: *$${f(summary.chpa.netProfitUsd)}*.`);
+    }
+  }
+  if (proj.casheaDueNext30DaysUsd > 0) {
+    lines.push(`🧾 Cuotas próximas (30 días): *$${f(proj.casheaDueNext30DaysUsd)}*.`);
+  }
+  const alerts = summary.dueAlerts || [];
+  if (alerts.length > 0) {
+    lines.push(`⏰ Tienes *${alerts.length}* alerta(s) de cobro/pago vencida(s) o para hoy/mañana.`);
+  }
+  if (lines.length === 2 && summary.totalLiquidUsdEquivalent === 0) {
+    lines.push('📌 Empieza fijando el saldo real de tus cuentas y tu tasa BCV para darte recomendaciones exactas.');
+  }
+  return lines.join('\n');
+}
+
 function getFinancialSummary(state, referenceDate = null) {
   const normalized = normalizeLedger(state);
   const refDate = referenceDate || todayISO();
@@ -1762,12 +2179,22 @@ function getFinancialSummary(state, referenceDate = null) {
   const plannedPendingUsd = round2(pendingPlanned.reduce((s, p) => s + p.estimatedUsd, 0));
 
   const openLoans = (state.loans || []).filter(l => l.status === 'open');
+  const openReceivables = openLoans.filter(l => l.direction !== 'payable');
+  const openPayables = openLoans.filter(l => l.direction === 'payable');
   let receivablesUsd = 0;
-  for (const loan of openLoans) {
+  for (const loan of openReceivables) {
     if (loan.currency === 'USD') {
       receivablesUsd = round2(receivablesUsd + loan.remainingAccount);
     } else if (rate > 0) {
       receivablesUsd = round2(receivablesUsd + (loan.remainingAccount / rate));
+    }
+  }
+  let payablesUsd = 0;
+  for (const loan of openPayables) {
+    if (loan.currency === 'USD') {
+      payablesUsd = round2(payablesUsd + loan.remainingAccount);
+    } else if (rate > 0) {
+      payablesUsd = round2(payablesUsd + (loan.remainingAccount / rate));
     }
   }
 
@@ -1777,6 +2204,7 @@ function getFinancialSummary(state, referenceDate = null) {
 
   const houseReservedUsd = round2(state.houseReservedUsd || 0);
   const committedUsd = round2(casheaPendingUsd + plannedPendingUsd + houseReservedUsd + goalsSavedUsd);
+  const totalCommittedWithPayables = round2(committedUsd + payablesUsd);
   const activeFixed = (state.fixedExpenses || []).filter(f => f.active !== false);
   const fixedExpensesStatus = activeFixed.map(f => {
     const paidThisMonth = Array.isArray(f.paidMonths) && f.paidMonths.includes(currentMonth);
@@ -1794,8 +2222,12 @@ function getFinancialSummary(state, referenceDate = null) {
   const fixedPendingThisMonthUsd = round2(
     fixedExpensesStatus.filter(f => !f.paidThisMonth).reduce((s, f) => s + f.amountUsd, 0)
   );
-  const realAvailableUsd = round2(totalLiquidUsdEquivalent - committedUsd);
+  const realAvailableUsd = round2(Math.max(0, totalLiquidUsdEquivalent - totalCommittedWithPayables));
+  const commitmentShortfallUsd = round2(Math.max(0, totalCommittedWithPayables - totalLiquidUsdEquivalent));
   const afterFixedThisMonthUsd = round2(realAvailableUsd - fixedPendingThisMonthUsd);
+  const pendingReminders = (state.reminders || []).filter(r => r.status === 'pending')
+    .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
+  const dueAlerts = getDueAlerts(state, refDate);
 
   return {
     bcvRate: rate,
@@ -1816,7 +2248,9 @@ function getFinancialSummary(state, referenceDate = null) {
     houseReservedUsd,
     goalsSavedUsd,
     committedUsd,
+    payablesUsd,
     realAvailableUsd,
+    commitmentShortfallUsd,
     fixedMonthlyTotalUsd,
     fixedPendingThisMonthUsd,
     fixedExpensesStatus,
@@ -1824,6 +2258,11 @@ function getFinancialSummary(state, referenceDate = null) {
     currentMonth,
     receivablesUsd,
     openLoans,
+    openReceivables,
+    openPayables,
+    reminders: pendingReminders,
+    botPreferences: cloneState(state.botPreferences),
+    dueAlerts,
     categories: cloneState(state.categories),
     paySchedule: cloneState(state.paySchedule),
     planningConfig: cloneState(state.planningConfig),
@@ -2089,6 +2528,10 @@ function deleteTransaction(state, transactionId) {
       next.chpa.capitalInvestedPendingUsd = round2(next.chpa.capitalInvestedPendingUsd + rec);
       next.chpa.totalRecoveredUsd = round2(Math.max(0, next.chpa.totalRecoveredUsd - rec));
       next.chpa.netProfitUsd = round2(next.chpa.netProfitUsd - prof);
+      const sold = Number(tx.meta.stockUnitsSold) || 0;
+      if (sold > 0) {
+        next.chpa.stockUnits += sold;
+      }
     }
   }
 
@@ -2287,8 +2730,15 @@ module.exports = {
   payFixedExpense,
   removeFixedExpense,
   recordChpaInvestment,
+  recordBusinessSale,
   recordLoan,
   recordLoanRepayment,
+  addReminder,
+  completeReminder,
+  removeReminder,
+  setBotPreferences,
+  getDueAlerts,
+  buildSmartAdviceText,
   addSavingsGoal,
   contributeToGoal,
   getFinancialSummary,

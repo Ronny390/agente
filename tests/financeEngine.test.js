@@ -754,4 +754,167 @@ test('Traspasos y cambio $ <-> Bs entre cuentas no ensucian gráficos y se revie
   assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 1200);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/20).`);
+test('Disponible libre nunca es negativo y expone commitmentShortfallUsd', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 20 });
+  state = engine.addExistingCasheaDebt(state, {
+    description: 'Teléfono',
+    installments: [{ number: 1, amountUsd: 55, dueDate: '2026-12-20' }]
+  });
+  const summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.totalLiquidUsdEquivalent, 20);
+  assert.strictEqual(summary.realAvailableUsd, 0);
+  assert.strictEqual(summary.commitmentShortfallUsd, 35);
+});
+
+test('Préstamos bidireccionales: presté (me deben) vs me prestaron (yo debo) con o sin cuenta', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 100 });
+
+  // 1) Me prestaron $40 sin entrar a cuenta (deuda directa anotada)
+  state = engine.recordLoan(state, {
+    direction: 'payable',
+    personName: 'María',
+    accountId: null,
+    amount: 40,
+    inputCurrency: 'USD',
+    dueDate: '2026-12-22',
+    note: 'Mercancía fiada',
+    date: '2026-12-10'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 100);
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.payablesUsd, 40);
+  assert.strictEqual(summary.receivablesUsd, 0);
+  assert.strictEqual(summary.openPayables.length, 1);
+
+  // 2) Pago $15 de esa deuda desde efectivo_usd
+  const payableId = summary.openPayables[0].id;
+  state = engine.recordLoanRepayment(state, {
+    loanId: payableId,
+    accountId: 'efectivo_usd',
+    amount: 15,
+    inputCurrency: 'USD',
+    date: '2026-12-11'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 85);
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.payablesUsd, 25);
+
+  // 3) Me prestaron 1000 Bs ($10) y SÍ entró a BDV
+  state = engine.recordLoan(state, {
+    direction: 'payable',
+    personName: 'Pedro',
+    accountId: 'bdv_bs',
+    amount: 1000,
+    inputCurrency: 'Bs',
+    date: '2026-12-10'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'bdv_bs').balance, 1000);
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.payablesUsd, 35);
+});
+
+test('Negocio: ventas de contado y fiadas (paga después), descuento de stock, reverso y cobro como retorno', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 50 });
+
+  // Capital inicial $20 con 10 helados en stock
+  state = engine.recordChpaInvestment(state, {
+    accountId: 'efectivo_usd',
+    amount: 20,
+    inputCurrency: 'USD',
+    description: 'Helados',
+    stockUnitsAdded: 10,
+    date: '2026-12-09'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 30);
+
+  // Venta de contado: 3 helados por $12 -> entra a efectivo_usd, recupera $12 de capital (quedan $8 pendientes)
+  state = engine.recordBusinessSale(state, {
+    paidNow: true,
+    accountId: 'efectivo_usd',
+    amount: 12,
+    inputCurrency: 'USD',
+    description: '3 helados',
+    stockUnitsSold: 3,
+    date: '2026-12-10'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 42);
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.chpa.stockUnits, 7);
+  assert.strictEqual(summary.chpa.capitalInvestedPendingUsd, 8);
+  assert.strictEqual(summary.chpa.netProfitUsd, 0);
+
+  // Anular esa venta debe restaurar el stock, el capital pendiente y revertir saldo
+  const cashSaleTxId = state.transactions[0].id;
+  state = engine.deleteTransaction(state, cashSaleTxId);
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 30);
+  assert.strictEqual(engine.getFinancialSummary(state).chpa.stockUnits, 10);
+  assert.strictEqual(engine.getFinancialSummary(state).chpa.capitalInvestedPendingUsd, 20);
+
+  // Venta fiada (paga después): 2 helados por $25 a Elena -> NO toca saldo bancario, descuenta 2 de stock
+  state = engine.recordBusinessSale(state, {
+    paidNow: false,
+    amount: 25,
+    inputCurrency: 'USD',
+    description: '2 helados grandes',
+    stockUnitsSold: 2,
+    personName: 'Elena',
+    dueDate: '2026-12-15',
+    date: '2026-12-10'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 30);
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.chpa.stockUnits, 8);
+  assert.strictEqual(summary.receivablesUsd, 25);
+  assert.strictEqual(summary.openReceivables[0].kind, 'business_credit');
+
+  // Cobrar el fiado de Elena -> recupera $20 de capital + $5 de ganancia neta
+  state = engine.recordLoanRepayment(state, {
+    loanId: summary.openReceivables[0].id,
+    accountId: 'efectivo_usd',
+    amount: 25,
+    inputCurrency: 'USD',
+    isChpaReturn: true,
+    date: '2026-12-12'
+  });
+  assert.strictEqual(state.accounts.find(a => a.id === 'efectivo_usd').balance, 55);
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.receivablesUsd, 0);
+  assert.strictEqual(summary.chpa.capitalInvestedPendingUsd, 0);
+  assert.strictEqual(summary.chpa.netProfitUsd, 5);
+});
+
+test('Recordatorios, preferencias de alertas del bot, getDueAlerts y buildSmartAdviceText', () => {
+  let state = engine.createDefaultLedger({ bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 40 });
+  state = engine.addReminder(state, {
+    title: 'Cobrar cartera a Ana',
+    dueDate: '2026-12-10',
+    type: 'collect',
+    amount: 35,
+    currency: 'USD'
+  });
+  state = engine.setBotPreferences(state, {
+    dailyCheckinEnabled: false,
+    reminderAlertsEnabled: true,
+    casheaAlertsEnabled: false
+  });
+  const remId = state.reminders[0].id;
+  const alerts = engine.getDueAlerts(state, '2026-12-10');
+  assert.strictEqual(alerts.length, 1);
+  assert.strictEqual(alerts[0].dueToday, true);
+  assert.strictEqual(state.botPreferences.dailyCheckinEnabled, false);
+
+  const advice = engine.buildSmartAdviceText(state, '2026-12-10');
+  assert.ok(advice.includes('Diagnóstico Rápido y Consejos'));
+  assert.ok(advice.includes('alerta(s)'));
+
+  state = engine.completeReminder(state, remId);
+  assert.strictEqual(engine.getDueAlerts(state, '2026-12-10').length, 0);
+  state = engine.removeReminder(state, remId);
+  assert.strictEqual(state.reminders.length, 0);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/24).`);

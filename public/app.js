@@ -38,7 +38,7 @@ const ORDER_LABELS = {
   chart_monthly: 'Ingresos vs Egresos (6 meses)',
   tbl_cashea: 'Obligaciones Pendientes',
   tbl_planned: 'Compromisos Pendientes',
-  tbl_loans: 'Cuentas por Cobrar',
+  tbl_loans: 'Préstamos, Fiados y Deudas',
   tbl_tx: 'Últimos Movimientos'
 };
 
@@ -544,6 +544,9 @@ function showAdminTab(name, btn) {
   const pane = document.getElementById('adm-tab-' + name);
   if (pane) pane.style.display = 'block';
   if (btn) btn.classList.add('active');
+  if (name === 'audit') {
+    loadAdminTelegramStatus();
+  }
 }
 
 function cfgEnablePlanningNow() {
@@ -557,8 +560,15 @@ function populateSelectors(accounts, categoriesList = CATEGORIES, paySchedule = 
     const el = document.getElementById(id);
     if (!el) continue;
     const prev = el.value;
-    el.innerHTML = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
-    if (prev && accounts.some(a => a.id === prev)) {
+    let html = accounts.map(a => `<option value="${escHtml(a.id)}">${escHtml(a.name)} (${escHtml(a.currency)})</option>`).join('');
+    if (id === 'loanAccount') {
+      const dirEl = document.getElementById('loanDirection');
+      if (dirEl && dirEl.value === 'payable') {
+        html = '<option value="">Sin mover cuenta (solo anotar deuda)</option>' + html;
+      }
+    }
+    el.innerHTML = html;
+    if (prev && (accounts.some(a => a.id === prev) || (id === 'loanAccount' && prev === ''))) {
       el.value = prev;
     } else if (id === 'trfToAccount' && accounts.length > 1) {
       el.value = accounts[1].id;
@@ -776,8 +786,8 @@ function renderTransactionsOnly() {
     if (filterType === 'income' && t.type !== 'income' && t.type !== 'chpa_income') return false;
     if (filterType === 'expense' && t.type !== 'expense') return false;
     if (filterType === 'transfer' && t.type !== 'transfer_out' && t.type !== 'transfer_in') return false;
-    if (filterType === 'chpa' && t.type !== 'chpa_income' && t.type !== 'chpa_investment') return false;
-    if (filterType === 'loan' && t.type !== 'loan_given' && t.type !== 'loan_repayment') return false;
+    if (filterType === 'chpa' && t.type !== 'chpa_income' && t.type !== 'chpa_investment' && t.type !== 'business_credit_sale') return false;
+    if (filterType === 'loan' && !['loan_given', 'loan_repayment', 'loan_received', 'loan_debt_paid', 'business_credit_sale'].includes(t.type)) return false;
     if (search) {
       const hay = `${t.date} ${formatDateVE(t.date)} ${t.description} ${t.category} ${t.accountName}`.toLowerCase();
       if (!hay.includes(search)) return false;
@@ -943,11 +953,21 @@ function render(data, opts = {}) {
 
   const freeEl = document.getElementById('kpiRealFree');
   freeEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
-  freeEl.className = 'kpi-val hero-balance ' + (summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd < 0 ? 'bad' : ''));
+  freeEl.className = 'kpi-val hero-balance ' + (summary.realAvailableUsd > 0 ? 'ok' : ((summary.commitmentShortfallUsd || 0) > 0 ? 'warn' : ''));
+  const freeSubEl = document.getElementById('kpiRealFreeSub');
+  if (freeSubEl) {
+    if ((summary.commitmentShortfallUsd || 0) > 0) {
+      freeSubEl.textContent = `Faltan $${fmtNum(summary.commitmentShortfallUsd)} para cubrir compromisos y metas`;
+      freeSubEl.style.color = '#fbbf24';
+    } else {
+      freeSubEl.textContent = 'Liquidez disponible tras obligaciones y reservas';
+      freeSubEl.style.color = '';
+    }
+  }
   const opBalEl = document.getElementById('operateBalanceVal');
   if (opBalEl) {
     opBalEl.textContent = `$${fmtNum(summary.realAvailableUsd)}`;
-    opBalEl.className = summary.realAvailableUsd > 0 ? 'ok' : (summary.realAvailableUsd < 0 ? 'bad' : '');
+    opBalEl.className = summary.realAvailableUsd > 0 ? 'ok' : ((summary.commitmentShortfallUsd || 0) > 0 ? 'warn' : '');
   }
 
   document.getElementById('kpiLiquid').textContent = `$${fmtNum(summary.totalLiquidUsdEquivalent)}`;
@@ -973,8 +993,6 @@ function render(data, opts = {}) {
   document.getElementById('kpiBizLabel').textContent = `Cuentas por cobrar & ${biz.name}`;
   document.getElementById('tabBtnBusiness').textContent = biz.name;
   document.getElementById('incIsChpaLabel').textContent = `Es retorno de ${biz.name} (descuenta capital pendiente antes de contar ganancia)`;
-  document.getElementById('chpaStockLabel').textContent = `Stock agregado (${biz.unitLabel})`;
-  document.getElementById('chpaSubmitBtn').textContent = `Registrar Capital en ${biz.name}`;
   document.getElementById('txFilterBizOpt').textContent = biz.name;
   if (document.activeElement !== document.getElementById('bizNameInput')) {
     document.getElementById('bizNameInput').value = biz.name;
@@ -982,7 +1000,11 @@ function render(data, opts = {}) {
   if (document.activeElement !== document.getElementById('bizUnitInput')) {
     document.getElementById('bizUnitInput').value = biz.unitLabel;
   }
-  document.getElementById('kpiChpaSub').textContent = `Cap: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Gan: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits}`;
+  const paySub = (summary.payablesUsd || 0) > 0 ? ` · Debo: $${fmtNum(summary.payablesUsd)}` : '';
+  document.getElementById('kpiChpaSub').textContent = `Cap: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Gan: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits}${paySub}`;
+  toggleChpaMode();
+  toggleLoanDirectionUI();
+  renderRemindersAndPrefs(summary);
 
   const accHtml = renderAccountsMarkup(summary);
   document.getElementById('accountsList').innerHTML = accHtml;
@@ -1010,16 +1032,24 @@ function render(data, opts = {}) {
       }</table>`;
 
   document.getElementById('loansTable').innerHTML = summary.openLoans.length === 0
-    ? '<div class="subtitle">No tienes cuentas por cobrar abiertas.</div>'
-    : `<table><tr><th>Fecha</th><th>Persona</th><th>Debe</th><th></th></tr>${
-        summary.openLoans.map(l => `
+    ? '<div class="subtitle">Sin préstamos, fiados ni deudas abiertas.</div>'
+    : `<table><tr><th>Tipo</th><th>Persona</th><th>Pendiente</th><th></th></tr>${
+        summary.openLoans.map(l => {
+          const isPayable = l.direction === 'payable';
+          const isBizCredit = l.kind === 'business_credit';
+          const badge = isPayable ? 'Yo debo' : (isBizCredit ? 'Fiado' : 'Me deben');
+          const badgeCls = isPayable ? 'bad' : 'warn';
+          const dueTxt = l.dueDate ? ` · Vence ${formatDateVE(l.dueDate)}` : '';
+          const noteTxt = l.note ? ` · ${escHtml(l.note)}` : '';
+          return `
           <tr>
-            <td>${formatDateVE(l.date)}</td>
-            <td>${escHtml(l.personName)}</td>
+            <td><span class="badge-pill ${badgeCls}">${badge}</span></td>
+            <td><strong>${escHtml(l.personName)}</strong><div class="subtitle">${formatDateVE(l.date)}${dueTxt}${noteTxt}</div></td>
             <td>${fmtNum(l.remainingAccount)} ${escHtml(l.currency)}</td>
-            <td><button class="small" onclick="repayLoan('${escHtml(l.id)}', '${escHtml(l.currency)}', ${l.remainingAccount})">Cobrar</button></td>
+            <td><button class="small" onclick="repayLoan('${escHtml(l.id)}', '${escHtml(l.currency)}', ${l.remainingAccount}, '${escHtml(l.direction || 'receivable')}', ${isBizCredit ? 'true' : 'false'}, '${escHtml(l.personName)}')">${isPayable ? 'Pagar' : 'Cobrar'}</button></td>
           </tr>
-        `).join('')
+        `;
+        }).join('')
       }</table>`;
 
   document.getElementById('goalsList').innerHTML = (state.goals || []).length === 0
@@ -1898,16 +1928,75 @@ function submitPlanned() {
     category: document.getElementById('planCategory').value
   }, 'Compromiso pendiente reservado.', ['planDesc', 'planAmount']);
 }
+function toggleChpaMode() {
+  const modeEl = document.getElementById('chpaMode');
+  if (!modeEl) return;
+  const mode = modeEl.value || 'sale_now';
+  const biz = (currentData && currentData.summary && currentData.summary.businessConfig) || { name: 'Emprendimiento', unitLabel: 'unidades' };
+  const accGrp = document.getElementById('chpaAccountGroup');
+  const personGrp = document.getElementById('chpaPersonGroup');
+  const dueGrp = document.getElementById('chpaDueDateGroup');
+  const accLbl = document.getElementById('chpaAccountLabel');
+  const amtLbl = document.getElementById('chpaAmountLabel');
+  const stockLbl = document.getElementById('chpaStockLabel');
+  const descEl = document.getElementById('chpaDesc');
+  const btnEl = document.getElementById('chpaSubmitBtn');
+
+  if (mode === 'sale_credit') {
+    if (accGrp) accGrp.style.display = 'none';
+    if (personGrp) personGrp.style.display = 'block';
+    if (dueGrp) dueGrp.style.display = 'block';
+    if (amtLbl) amtLbl.textContent = 'Monto fiado (por cobrar)';
+    if (stockLbl) stockLbl.textContent = `Unidades vendidas (${biz.unitLabel})`;
+    if (descEl) descEl.placeholder = 'Ej. 3 helados / Cartera';
+    if (btnEl) btnEl.textContent = `Anotar Fiado en ${biz.name}`;
+  } else if (mode === 'invest') {
+    if (accGrp) accGrp.style.display = 'block';
+    if (personGrp) personGrp.style.display = 'none';
+    if (dueGrp) dueGrp.style.display = 'none';
+    if (accLbl) accLbl.textContent = 'Cuenta que paga insumo';
+    if (amtLbl) amtLbl.textContent = 'Monto invertido';
+    if (stockLbl) stockLbl.textContent = `Stock agregado (${biz.unitLabel})`;
+    if (descEl) descEl.placeholder = 'Ej. Compra de mercancía / insumos';
+    if (btnEl) btnEl.textContent = `Registrar Capital en ${biz.name}`;
+  } else {
+    if (accGrp) accGrp.style.display = 'block';
+    if (personGrp) personGrp.style.display = 'none';
+    if (dueGrp) dueGrp.style.display = 'none';
+    if (accLbl) accLbl.textContent = 'Cuenta donde entra el pago';
+    if (amtLbl) amtLbl.textContent = 'Monto de la venta';
+    if (stockLbl) stockLbl.textContent = `Unidades vendidas (${biz.unitLabel})`;
+    if (descEl) descEl.placeholder = 'Ej. 3 helados / Cartera';
+    if (btnEl) btnEl.textContent = `Registrar Venta en ${biz.name}`;
+  }
+}
+
 function submitChpa() {
   const bizName = (currentData && currentData.summary.businessConfig && currentData.summary.businessConfig.name) || 'Emprendimiento';
-  runAction('/api/chpa/invest', {
-    accountId: document.getElementById('chpaAccount').value,
+  const mode = (document.getElementById('chpaMode') && document.getElementById('chpaMode').value) || 'sale_now';
+  if (mode === 'invest') {
+    runAction('/api/chpa/invest', {
+      accountId: document.getElementById('chpaAccount').value,
+      inputCurrency: document.getElementById('chpaCurrency').value,
+      amount: document.getElementById('chpaAmount').value,
+      stockUnitsAdded: document.getElementById('chpaStock').value,
+      description: document.getElementById('chpaDesc').value || `Inversión ${bizName}`,
+      date: document.getElementById('chpaDate').value || undefined
+    }, `Capital invertido en ${bizName}.`, ['chpaAmount', 'chpaDesc']);
+    return;
+  }
+  const paidNow = mode === 'sale_now';
+  runAction('/api/business/sale', {
+    paidNow,
+    accountId: paidNow ? document.getElementById('chpaAccount').value : null,
     inputCurrency: document.getElementById('chpaCurrency').value,
     amount: document.getElementById('chpaAmount').value,
-    stockUnitsAdded: document.getElementById('chpaStock').value,
-    description: document.getElementById('chpaDesc').value || `Inversión ${bizName}`,
+    stockUnitsSold: document.getElementById('chpaStock').value || 0,
+    personName: paidNow ? 'Cliente' : (document.getElementById('chpaPerson').value || ''),
+    dueDate: paidNow ? null : (document.getElementById('chpaDueDate').value || null),
+    description: document.getElementById('chpaDesc').value || `Venta ${bizName}`,
     date: document.getElementById('chpaDate').value || undefined
-  }, `Capital invertido en ${bizName}.`, ['chpaAmount', 'chpaDesc']);
+  }, paidNow ? `Venta de ${bizName} registrada.` : `Fiado de ${bizName} anotado.`, ['chpaAmount', 'chpaDesc', 'chpaPerson', 'chpaDueDate']);
 }
 function saveBusinessConfig() {
   runAction('/api/business/config', {
@@ -1934,26 +2023,66 @@ function openBusinessConfigModal() {
     }
   });
 }
+function toggleLoanDirectionUI() {
+  const dirEl = document.getElementById('loanDirection');
+  const accEl = document.getElementById('loanAccount');
+  if (!dirEl || !accEl) return;
+  const isPayable = dirEl.value === 'payable';
+  const personLbl = document.getElementById('loanPersonLabel');
+  const accLbl = document.getElementById('loanAccountLabel');
+  const btnEl = document.getElementById('loanSubmitBtn');
+  if (personLbl) personLbl.textContent = isPayable ? 'Persona / Acreedor (a quién debes)' : 'Persona (a quién prestaste)';
+  if (accLbl) accLbl.textContent = isPayable ? 'Cuenta donde entra (o sin cuenta)' : 'Cuenta de donde sale';
+  if (btnEl) btnEl.textContent = isPayable ? 'Registrar Deuda (Me prestaron)' : 'Registrar Cuenta por Cobrar';
+
+  const hasEmpty = Array.from(accEl.options).some(o => o.value === '');
+  if (isPayable && !hasEmpty) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Sin mover cuenta (solo anotar deuda)';
+    accEl.insertBefore(opt, accEl.firstChild);
+  } else if (!isPayable && hasEmpty) {
+    const emptyOpt = Array.from(accEl.options).find(o => o.value === '');
+    if (emptyOpt) accEl.removeChild(emptyOpt);
+  }
+}
+
 function submitLoan() {
+  const dir = (document.getElementById('loanDirection') && document.getElementById('loanDirection').value) || 'receivable';
+  const accVal = document.getElementById('loanAccount').value;
   runAction('/api/loans', {
+    direction: dir,
     personName: document.getElementById('loanPerson').value,
-    accountId: document.getElementById('loanAccount').value,
+    accountId: accVal || null,
     inputCurrency: document.getElementById('loanCurrency').value,
     amount: document.getElementById('loanAmount').value,
+    dueDate: document.getElementById('loanDueDate') ? (document.getElementById('loanDueDate').value || null) : null,
     note: document.getElementById('loanNote').value,
     date: document.getElementById('loanDate').value || undefined
-  }, 'Cuenta por cobrar registrada.', ['loanPerson', 'loanAmount', 'loanNote']);
+  }, dir === 'payable' ? 'Deuda registrada.' : 'Cuenta por cobrar registrada.', ['loanPerson', 'loanAmount', 'loanNote', 'loanDueDate']);
 }
-function repayLoan(loanId, currency, maxAmount) {
+function repayLoan(loanId, currency, maxAmount, direction = 'receivable', isBusinessCredit = false, personName = '') {
   const accountId = document.getElementById('adjAccount').value;
+  const isPayable = direction === 'payable';
+  const actionVerb = isPayable ? 'Pagar deuda' : (isBusinessCredit ? 'Cobrar fiado del negocio' : 'Cobrar préstamo');
+  const who = personName ? ` (${personName})` : '';
+  const sub = isPayable
+    ? `Pendiente por pagar: ${fmtNum(maxAmount)} ${currency}. Se descontará de la cuenta seleccionada en Cuentas (${accountId}).`
+    : `Pendiente por cobrar: ${fmtNum(maxAmount)} ${currency}. Se sumará a ${accountId}${isBusinessCredit ? ' como retorno de negocio' : ''}.`;
   openAppModal({
-    title: 'Cobrar cuenta por cobrar',
-    subtitle: `Monto pendiente: ${fmtNum(maxAmount)} ${currency}. Se sumará a la cuenta seleccionada en Cuentas (${accountId}).`,
-    fields: [{ name: 'amount', label: `Monto recibido (${currency})`, inputmode: 'decimal', value: String(maxAmount) }],
-    confirmLabel: 'Registrar cobro',
+    title: `${actionVerb}${who}`,
+    subtitle: sub,
+    fields: [{ name: 'amount', label: isPayable ? `Monto pagado (${currency})` : `Monto recibido (${currency})`, inputmode: 'decimal', value: String(maxAmount) }],
+    confirmLabel: isPayable ? 'Registrar pago' : 'Registrar cobro',
     onConfirm: async (vals) => {
-      if (!String(vals.amount || '').trim()) throw new Error('Indica el monto recibido.');
-      const ok = await runAction('/api/loans/repay', { loanId, accountId, amount: vals.amount, inputCurrency: currency }, 'Cobro registrado.');
+      if (!String(vals.amount || '').trim()) throw new Error('Indica el monto.');
+      const ok = await runAction('/api/loans/repay', {
+        loanId,
+        accountId,
+        amount: vals.amount,
+        inputCurrency: currency,
+        isChpaReturn: Boolean(isBusinessCredit)
+      }, isPayable ? 'Pago de deuda registrado.' : 'Cobro registrado.');
       if (!ok) return false;
     }
   });
@@ -2026,6 +2155,103 @@ async function loadCheckin() {
       document.getElementById('botReply').textContent = '❌ ' + err.message;
     }
   });
+}
+
+async function loadBotAdviceUI() {
+  return withBtnLock('botAdvice', async () => {
+    try {
+      const data = await api('/api/bot/command', 'POST', { text: '/consejo' });
+      document.getElementById('botReply').textContent = data.reply;
+    } catch (err) {
+      document.getElementById('botReply').textContent = '❌ ' + err.message;
+    }
+  });
+}
+
+function renderRemindersAndPrefs(summary) {
+  const prefs = (summary && summary.botPreferences) || {
+    dailyCheckinEnabled: true,
+    reminderAlertsEnabled: true,
+    casheaAlertsEnabled: true
+  };
+  const dEl = document.getElementById('prefDailyCheckin');
+  const rEl = document.getElementById('prefReminderAlerts');
+  const cEl = document.getElementById('prefCasheaAlerts');
+  if (dEl) dEl.checked = prefs.dailyCheckinEnabled !== false;
+  if (rEl) rEl.checked = prefs.reminderAlertsEnabled !== false;
+  if (cEl) cEl.checked = prefs.casheaAlertsEnabled !== false;
+
+  const listEl = document.getElementById('remindersList');
+  if (!listEl) return;
+  const reminders = Array.isArray(summary && summary.reminders) ? summary.reminders : [];
+  const active = reminders.filter(r => r.status !== 'done' && !r.completed);
+  const dueAlerts = Array.isArray(summary && summary.dueAlerts) ? summary.dueAlerts.filter(a => a.source !== 'reminder') : [];
+
+  if (active.length === 0 && dueAlerts.length === 0) {
+    listEl.innerHTML = '<div class="subtitle">Sin recordatorios activos ni vencimientos cercanos.</div>';
+    return;
+  }
+  const typeLabel = { collect: 'Cobrar', pay: 'Pagar', general: 'Aviso' };
+  const remHtml = active.map(r => `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--border-subtle);">
+      <div>
+        <span class="badge-pill ${r.type === 'pay' ? 'bad' : (r.type === 'collect' ? 'warn' : '')}">${escHtml(typeLabel[r.type] || 'Aviso')}</span>
+        <strong>${escHtml(r.title)}</strong>
+        <div class="subtitle">${formatDateVE(r.dueDate)}${Number(r.amount || 0) > 0 ? ` · ${fmtNum(r.amount)} ${escHtml(r.currency || 'USD')}` : ''}</div>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button type="button" class="small" onclick="completeReminderUI('${escHtml(r.id)}')">Listo</button>
+        <button type="button" class="small secondary" onclick="deleteReminderUI('${escHtml(r.id)}')">Borrar</button>
+      </div>
+    </div>
+  `).join('');
+
+  const autoHtml = dueAlerts.map(a => `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px dashed var(--border-subtle);">
+      <div>
+        <span class="badge-pill ${a.overdue ? 'bad' : 'warn'}">${a.overdue ? 'Vencido' : (a.dueToday ? 'Hoy' : 'Próximo')}</span>
+        <span>${escHtml(a.title)}</span>
+        <div class="subtitle">${formatDateVE(a.dueDate)} · ${fmtNum(a.amount)} ${escHtml(a.currency || 'USD')}</div>
+      </div>
+    </div>
+  `).join('');
+
+  listEl.innerHTML = remHtml + autoHtml;
+}
+
+function addReminderUI() {
+  const titleEl = document.getElementById('remTitle');
+  const dueEl = document.getElementById('remDueDate');
+  if (!titleEl || !dueEl) return;
+  runAction('/api/reminders/add', {
+    title: titleEl.value,
+    dueDate: dueEl.value,
+    type: document.getElementById('remType').value,
+    amount: document.getElementById('remAmount').value || 0,
+    currency: document.getElementById('remCurrency').value
+  }, 'Recordatorio agendado.', ['remTitle', 'remDueDate', 'remAmount']);
+}
+
+function completeReminderUI(reminderId) {
+  runAction('/api/reminders/done', { reminderId }, 'Recordatorio completado.');
+}
+
+function deleteReminderUI(reminderId) {
+  runAction('/api/reminders/delete', { reminderId }, 'Recordatorio eliminado.');
+}
+
+async function saveBotPreferencesUI() {
+  try {
+    const data = await api('/api/bot/preferences', 'POST', {
+      dailyCheckinEnabled: Boolean(document.getElementById('prefDailyCheckin').checked),
+      reminderAlertsEnabled: Boolean(document.getElementById('prefReminderAlerts').checked),
+      casheaAlertsEnabled: Boolean(document.getElementById('prefCasheaAlerts').checked)
+    });
+    currentData = data;
+    showToast('Preferencias de alertas guardadas.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }
 
 function isAdminUrlMode() {
@@ -2556,8 +2782,18 @@ function renderSaasUserUi() {
   }
 
   document.getElementById('saasBotPlanBox').style.display = 'block';
-  document.getElementById('saasBotHandle').textContent = saasState.botUsername ? `@${saasState.botUsername.replace(/^@/, '')}` : 'el bot oficial';
+  const cleanBotUser = saasState.botUsername ? saasState.botUsername.replace(/^@+/, '') : '';
+  document.getElementById('saasBotHandle').textContent = cleanBotUser ? `@${cleanBotUser}` : 'el bot oficial';
   document.getElementById('saasLinkCommandBox').textContent = `/vincular ${u.linkCode || '------'}`;
+  const deepLinkBtn = document.getElementById('saasDeepLinkBtn');
+  if (deepLinkBtn) {
+    if (cleanBotUser && u.linkCode) {
+      deepLinkBtn.href = `https://t.me/${encodeURIComponent(cleanBotUser)}?start=${encodeURIComponent(u.linkCode)}`;
+      deepLinkBtn.style.display = 'inline-flex';
+    } else {
+      deepLinkBtn.style.display = 'none';
+    }
+  }
 
   const chats = Array.isArray(u.telegramChatIds) ? u.telegramChatIds : [];
   const tgToggleBtn = document.getElementById('tgToggleGuideBtn');
@@ -3251,6 +3487,62 @@ function renderAdminAuditList(events = []) {
           </div>
         </div>
       `).join('');
+}
+
+async function loadAdminTelegramStatus() {
+  const box = document.getElementById('adminTelegramStatus');
+  if (!box) return;
+  box.textContent = 'Consultando estado de Telegram...';
+  try {
+    const data = await api('/api/admin/telegram/webhook');
+    const webhookObj = (data.info && data.info.data && data.info.data.result)
+      || (data.info && data.info.result)
+      || (data.info && data.info.info)
+      || data.info
+      || {};
+    const tokenTxt = data.configured ? 'Configurado' : 'FALTA TELEGRAM_BOT_TOKEN';
+    const urlTxt = webhookObj.url || '(sin webhook configurado)';
+    const matchTxt = data.expectedUrl
+      ? (webhookObj.url === data.expectedUrl ? 'Coincide con este servidor ✅' : `No coincide ❌ (debería ser ${data.expectedUrl})`)
+      : 'Entorno local (Render pondrá https:// automáticamente)';
+    const errMsg = webhookObj.last_error_message || (data.info && !data.info.ok ? data.info.error : '');
+    const errTxt = errMsg ? `\nÚltimo error Telegram: ${errMsg}` : '';
+    box.textContent = [
+      `Bot: ${data.botUsername || '@Mi_Cajabot'} · Token: ${tokenTxt} · Cron Secret: ${data.cronSecretConfigured ? 'Sí' : 'No'}`,
+      `Webhook actual en Telegram: ${urlTxt}`,
+      `Estado URL: ${matchTxt}`,
+      `Mensajes en cola (pending): ${webhookObj.pending_update_count || 0}${errTxt}`
+    ].join('\n');
+  } catch (err) {
+    box.textContent = '❌ ' + err.message;
+  }
+}
+
+async function syncAdminTelegramWebhook() {
+  return withBtnLock('admSyncWebhook', async () => {
+    try {
+      const res = await api('/api/admin/telegram/webhook/sync', 'POST', {});
+      showToast(`Webhook conectado en ${res.targetUrl || 'este servidor'}`, 'success');
+      await loadAdminTelegramStatus();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }, 'Conectando...');
+}
+
+async function testAdminCron() {
+  return withBtnLock('admTestCron', async () => {
+    try {
+      const res = await api('/api/admin/cron/test', 'POST', {});
+      const box = document.getElementById('adminTelegramStatus');
+      if (box) {
+        box.textContent = `Cron ejecutado: ${JSON.stringify(res)}`;
+      }
+      showToast('Prueba de Cron ejecutada.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }, 'Ejecutando...');
 }
 
 async function refreshAdminSecurityLogs() {

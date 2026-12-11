@@ -13,7 +13,9 @@ const VALID_ACTIONS = new Set([
   'expense',
   'income',
   'chpa_investment',
+  'business_sale',
   'loan',
+  'add_reminder',
   'batch',
   'ambiguous_movement',
   'add_goal',
@@ -293,6 +295,23 @@ function normalizeGeminiDraft(raw, userContext = null) {
     };
   }
 
+  if (action === 'add_reminder') {
+    const title = String(raw.title || raw.description || '').trim();
+    if (!title) {
+      return { action: 'unknown', reply: 'Dime qué quieres que te recuerde y para qué fecha (ej. "recuérdame el 15/12 cobrar $20 a Luis").' };
+    }
+    const rawAmt = raw.amount !== undefined && raw.amount !== null ? parseMoney(raw.amount) : 0;
+    const remTypes = new Set(['collect', 'pay', 'general']);
+    return {
+      action: 'add_reminder',
+      title,
+      dueDate: normalizeDateISO(raw.dueDate || raw.date) || todayCaracasISO(),
+      type: remTypes.has(raw.type) ? raw.type : 'general',
+      amount: Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 0,
+      currency: normalizeCurrency(raw.currency || raw.inputCurrency) || 'USD'
+    };
+  }
+
   const accountId = normalizeAccountId(raw.accountId || raw.account, allowedAccounts);
   const amount = parseMoney(raw.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -362,21 +381,43 @@ function normalizeGeminiDraft(raw, userContext = null) {
     };
   }
 
+  if (action === 'business_sale') {
+    const unitsSold = Number(raw.stockUnitsSold);
+    const paidNow = raw.paidNow === true ? true : (raw.paidNow === false ? false : null);
+    return {
+      action: 'business_sale',
+      accountId,
+      amount,
+      inputCurrency: currency,
+      description: description === 'Movimiento' ? `Venta ${bizName}` : description,
+      stockUnitsSold: Number.isFinite(unitsSold) && unitsSold > 0 ? Math.round(unitsSold) : 0,
+      paidNow,
+      personName: String(raw.personName || '').trim(),
+      dueDate: normalizeDateISO(raw.dueDate) || null,
+      date
+    };
+  }
+
   if (action === 'loan') {
     const personName = String(raw.personName || '').trim();
+    const direction = raw.direction === 'payable' ? 'payable' : 'receivable';
     if (!personName) {
       return {
         action: 'unknown',
-        reply: 'Detecté un préstamo, pero falta el nombre de la persona.'
+        reply: direction === 'payable'
+          ? 'Detecté una deuda, pero falta el nombre de a quién le debes.'
+          : 'Detecté un préstamo, pero falta el nombre de la persona.'
       };
     }
     return {
       action: 'loan',
+      direction,
       accountId,
       amount,
       inputCurrency: currency,
       personName,
       note: String(raw.note || raw.description || '').trim(),
+      dueDate: normalizeDateISO(raw.dueDate) || null,
       date
     };
   }
@@ -430,7 +471,9 @@ function buildSystemPrompt(userContext = null) {
     `3) Varios movimientos a la vez: {"action":"batch","accountId":"bdv_bs","date":"${today}","items":[{"action":"income","amount":34046.47,"currency":"Bs","description":"Pago de nómina"},{"action":"income","amount":59.61,"currency":"Bs","description":"Pago de nómina"}]}`,
     `4) Monto(s) sin aclarar si entró o salió: {"action":"ambiguous_movement","accountId":"bdv_bs","date":"${today}","items":[{"amount":27173.23,"currency":"Bs","description":"Banco de Venezuela"}]}`,
     `5) Inversión en ${bizName}: {"action":"chpa_investment","amount":25,"currency":"USD","accountId":"bdv_bs","description":"Compra mercancía o insumos","stockUnitsAdded":0,"date":"${today}"}`,
-    `6) Préstamo dado: {"action":"loan","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Nombre","note":"Motivo","date":"${today}"}`,
+    `5b) Venta en ${bizName} (ej. "vendí 3 helados en 6$", "fié una cartera de 25$ a Ana para el 20/12"): {"action":"business_sale","amount":6,"currency":"USD","accountId":null,"description":"3 helados","stockUnitsSold":3,"paidNow":null,"personName":"","dueDate":null,"date":"${today}"} (si dijo que pagó pon paidNow:true; si dijo fiado/paga después pon paidNow:false y personName; si NO aclaró si pagó o paga después pon paidNow:null para preguntarle)`,
+    `6) Préstamo: si yo presté pon direction:"receivable"; si me prestaron / yo debo ("María me prestó 20$", "le debo 15$ a Carlos") pon direction:"payable": {"action":"loan","direction":"receivable","amount":10,"currency":"USD","accountId":"efectivo_usd","personName":"Nombre","note":"Motivo","dueDate":null,"date":"${today}"}`,
+    `6b) Recordatorio/alerta ("recuérdame el 15/12 cobrar 20$ a Luis", "avísame pagar internet el 20/12"): {"action":"add_reminder","title":"Cobrar a Luis","dueDate":"${today}","type":"collect","amount":20,"currency":"USD"} (type: collect | pay | general)`,
     '7) Nueva Meta de ahorro: {"action":"add_goal","name":"Fondo de emergencia","targetUsd":1000,"deadline":"2027-12-31"}',
     '8) Nuevo Gasto Fijo Mensual (internet, alquiler, servicios, suscripción fija): {"action":"add_fixed_expense","description":"Servicio internet","amountUsd":38,"category":"Casa","dueDay":1}',
     '9) Cuotas de Cashea / Krece: {"action":"add_cashea","debts":[{"description":"Tienda","installments":[{"number":3,"amountUsd":3.82,"dueDate":"2026-12-02"}]}]}',

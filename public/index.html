@@ -386,6 +386,21 @@
 
     <!-- Subtab Auditoría y Eventos de Seguridad -->
     <div id="adm-tab-audit" class="adm-pane" style="display:none;">
+      <div class="card" style="margin-bottom:14px;">
+        <div class="tx-toolbar">
+          <div>
+            <h3 style="margin:0;">Bot de Telegram y Cron (Diagnóstico)</h3>
+            <div class="subtitle">Verifica a qué URL apunta Telegram en este servidor y reconecta el webhook si falla.</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="small secondary" onclick="loadAdminTelegramStatus()">Ver estado</button>
+            <button type="button" class="small" onclick="syncAdminTelegramWebhook()">Conectar Webhook aquí</button>
+            <button type="button" class="small secondary" onclick="testAdminCron()">Probar Cron</button>
+          </div>
+        </div>
+        <div id="adminTelegramStatus" class="bot-box" style="min-height:auto; font-family:var(--font-sans); line-height:1.5;">Pulsa "Ver estado" para consultar Telegram.</div>
+      </div>
+
       <div class="card">
         <div class="tx-toolbar">
           <div>
@@ -604,7 +619,7 @@
                   </div>
                 </div>
                 <div id="kpiRealFree" class="kpi-val hero-balance ok">$0.00</div>
-                <div class="wallet-hero-sub">Liquidez disponible tras obligaciones y reservas</div>
+                <div id="kpiRealFreeSub" class="wallet-hero-sub">Liquidez disponible tras obligaciones y reservas</div>
                 <div class="wallet-hero-actions">
                   <button type="button" class="hero-btn hero-btn-primary" onclick="openQuickExpense()">
                     <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -932,8 +947,16 @@
 
             <div id="tab-chpa" class="tab-pane" style="display:none;">
               <div class="form-grid">
-                <div>
-                  <label>Cuenta que paga insumo</label>
+                <div class="full">
+                  <label>¿Qué deseas registrar en tu negocio?</label>
+                  <select id="chpaMode" onchange="toggleChpaMode()">
+                    <option value="sale_now">Venta de contado (Pagó ahora)</option>
+                    <option value="sale_credit">Venta fiada (Paga después)</option>
+                    <option value="invest">Invertir capital / Comprar insumos</option>
+                  </select>
+                </div>
+                <div id="chpaAccountGroup">
+                  <label id="chpaAccountLabel">Cuenta donde entra el pago</label>
                   <select id="chpaAccount"></select>
                 </div>
                 <div>
@@ -944,23 +967,31 @@
                   </select>
                 </div>
                 <div>
-                  <label>Monto invertido</label>
-                  <input id="chpaAmount" type="text" inputmode="decimal" placeholder="25" />
+                  <label id="chpaAmountLabel">Monto de la venta</label>
+                  <input id="chpaAmount" type="text" inputmode="decimal" placeholder="15" />
                 </div>
                 <div>
-                  <label id="chpaStockLabel">Stock agregado (unidades)</label>
-                  <input id="chpaStock" type="number" value="0" />
+                  <label id="chpaStockLabel">Unidades vendidas (descontar stock)</label>
+                  <input id="chpaStock" type="number" value="0" min="0" />
+                </div>
+                <div id="chpaPersonGroup" style="display:none;">
+                  <label>Cliente que paga después</label>
+                  <input id="chpaPerson" type="text" placeholder="Nombre del cliente" />
+                </div>
+                <div id="chpaDueDateGroup" style="display:none;">
+                  <label>Fecha de cobro (recordatorio)</label>
+                  <input id="chpaDueDate" type="date" />
                 </div>
                 <div>
                   <label>Fecha</label>
                   <input id="chpaDate" type="date" />
                 </div>
                 <div>
-                  <label>Descripción insumo / compra</label>
-                  <input id="chpaDesc" type="text" placeholder="Ej. Compra de mercancía / insumos" />
+                  <label id="chpaDescLabel">Producto / detalle</label>
+                  <input id="chpaDesc" type="text" placeholder="Ej. 3 helados / Cartera" />
                 </div>
                 <div class="full" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
-                  <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Capital en Emprendimiento</button>
+                  <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Venta de Contado</button>
                   <button type="button" class="small secondary" onclick="openBusinessConfigModal()">⚙ Personalizar negocio</button>
                 </div>
               </div>
@@ -968,8 +999,15 @@
 
             <div id="tab-loans" class="tab-pane" style="display:none;">
               <div class="form-grid">
+                <div class="full">
+                  <label>Tipo de movimiento</label>
+                  <select id="loanDirection" onchange="toggleLoanDirectionUI()">
+                    <option value="receivable">Presté dinero (Me deben)</option>
+                    <option value="payable">Me prestaron dinero (Yo debo)</option>
+                  </select>
+                </div>
                 <div>
-                  <label>Persona (amigo/familiar)</label>
+                  <label id="loanPersonLabel">Persona (a quién prestaste)</label>
                   <input id="loanPerson" type="text" placeholder="Nombre" />
                 </div>
                 <div>
@@ -977,26 +1015,30 @@
                   <input id="loanDate" type="date" />
                 </div>
                 <div>
-                  <label>Cuenta de donde sale</label>
+                  <label id="loanAccountLabel">Cuenta de donde sale</label>
                   <select id="loanAccount"></select>
                 </div>
                 <div>
-                  <label>Moneda prestada</label>
+                  <label>Moneda</label>
                   <select id="loanCurrency">
                     <option value="Bs">Bolívares (Bs)</option>
                     <option value="USD">Dólares ($)</option>
                   </select>
                 </div>
                 <div>
-                  <label>Monto prestado</label>
+                  <label>Monto</label>
                   <input id="loanAmount" type="text" inputmode="decimal" placeholder="Ej. 10 o 500" />
                 </div>
                 <div>
-                  <label>Nota</label>
-                  <input id="loanNote" type="text" placeholder="Ej. Pasaje / Emergencia" />
+                  <label>Fecha límite / recordatorio (opcional)</label>
+                  <input id="loanDueDate" type="date" />
                 </div>
                 <div class="full">
-                  <button onclick="submitLoan()">Registrar Cuenta por Cobrar</button>
+                  <label>Nota</label>
+                  <input id="loanNote" type="text" placeholder="Ej. Pasaje / Mercancía / Emergencia" />
+                </div>
+                <div class="full">
+                  <button id="loanSubmitBtn" onclick="submitLoan()">Registrar Cuenta por Cobrar</button>
                 </div>
               </div>
             </div>
@@ -1168,7 +1210,7 @@
 
             <div class="card" data-card-id="tbl_loans">
               <div class="card-order-head">
-                <h3 style="margin:0;">Cuentas por Cobrar</h3>
+                <h3 style="margin:0;">Préstamos, Fiados y Deudas</h3>
                 <div class="order-arrows">
                   <button type="button" onclick="moveOrderItem('tables','tbl_loans',-1)" title="Subir">↑</button>
                   <button type="button" onclick="moveOrderItem('tables','tbl_loans',1)" title="Bajar">↓</button>
@@ -1193,7 +1235,7 @@
                     <option value="expense">Egresos</option>
                     <option value="transfer">Traspasos / Cambios</option>
                     <option value="chpa" id="txFilterBizOpt">Emprendimiento</option>
-                    <option value="loan">Cuentas por cobrar</option>
+                    <option value="loan">Préstamos y Deudas</option>
                   </select>
                   <input id="txFilterText" type="text" placeholder="Buscar o fecha..." oninput="renderTransactionsOnly()" style="flex:1; min-width:140px;" />
                 </div>
@@ -1217,12 +1259,12 @@
               <div id="saasLinkedChatsList" style="margin-bottom:8px;"></div>
               <div id="tgSetupGuide">
                 <div class="subtitle" style="margin-bottom:8px; line-height:1.5;">
-                  1) Busca <strong id="saasBotHandle">nuestro bot oficial</strong> en Telegram y presiona <strong>Iniciar</strong>.<br />
-                  2) Envía este comando en el chat del bot:
+                  Toca <strong>Vincular en 1 toque</strong> y presiona <strong>Iniciar</strong> en <strong id="saasBotHandle">nuestro bot oficial</strong>, o copia el comando manual:
                 </div>
                 <div class="bot-box" style="min-height:auto; margin-bottom:8px;" id="saasLinkCommandBox">/vincular ------</div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                  <button type="button" class="small" onclick="copySaasLinkCmd()">Copiar comando</button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <a id="saasDeepLinkBtn" href="#" target="_blank" rel="noopener" style="display:none; text-decoration:none; align-items:center; gap:6px; background:var(--accent, #10b981); color:#fff; padding:7px 12px; border-radius:8px; font-size:0.84rem; font-weight:600;">📲 Vincular en 1 toque</a>
+                  <button type="button" class="small secondary" onclick="copySaasLinkCmd()">Copiar comando</button>
                   <button type="button" class="small secondary" onclick="saasRegenerateLinkCode()">Nuevo código</button>
                 </div>
               </div>
@@ -1309,12 +1351,64 @@
           </div>
 
           <div class="card">
+            <h3>Recordatorios y Alertas del Bot</h3>
+            <p class="subtitle" style="margin-top:0;">Personaliza qué avisos te envía el bot por Telegram (Check-in / Cron) y agenda recordatorios con fecha.</p>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:12px;">
+              <label style="display:flex; align-items:center; gap:6px; margin:0; font-weight:500;">
+                <input type="checkbox" id="prefDailyCheckin" onchange="saveBotPreferencesUI()" style="width:auto;" />
+                Resumen diario (Cron)
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; margin:0; font-weight:500;">
+                <input type="checkbox" id="prefReminderAlerts" onchange="saveBotPreferencesUI()" style="width:auto;" />
+                Alertas de cobros / pagos
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; margin:0; font-weight:500;">
+                <input type="checkbox" id="prefCasheaAlerts" onchange="saveBotPreferencesUI()" style="width:auto;" />
+                Avisos de cuotas Cashea
+              </label>
+            </div>
+            <div class="form-grid" style="margin-bottom:12px;">
+              <div>
+                <label>¿Qué quieres recordar?</label>
+                <input id="remTitle" type="text" placeholder="Ej. Cobrar helados a María" />
+              </div>
+              <div>
+                <label>Fecha del recordatorio</label>
+                <input id="remDueDate" type="date" />
+              </div>
+              <div>
+                <label>Tipo</label>
+                <select id="remType">
+                  <option value="collect">Por cobrar</option>
+                  <option value="pay">Por pagar</option>
+                  <option value="general">Aviso general</option>
+                </select>
+              </div>
+              <div>
+                <label>Monto ref. (opcional)</label>
+                <div style="display:flex; gap:6px;">
+                  <input id="remAmount" type="text" inputmode="decimal" placeholder="0" style="flex:1;" />
+                  <select id="remCurrency" style="width:82px;">
+                    <option value="USD">USD</option>
+                    <option value="Bs">Bs</option>
+                  </select>
+                </div>
+              </div>
+              <div class="full">
+                <button type="button" onclick="addReminderUI()">Agendar recordatorio</button>
+              </div>
+            </div>
+            <div id="remindersList"><div class="subtitle">Sin recordatorios activos.</div></div>
+          </div>
+
+          <div class="card">
             <h3>Comandos y Check-in rápido</h3>
-            <div class="bot-box" id="botReply">Pregunta directo ("cuanto tengo", "cashea") o usa comandos (/ayuda, /gasto 500bs bdv jugo).</div>
+            <div class="bot-box" id="botReply">Pregunta directo ("cuanto tengo", "cashea", "consejo") o usa comandos (/ayuda, /gasto 500bs bdv jugo, /fie 10$ maria helados, /recordar 2026-12-20 cobrar).</div>
             <div class="bot-actions">
-              <input id="botInput" type="text" placeholder="Ej: cuanto tengo  o  /gasto 500bs bdv jugo" onkeydown="if(event.key==='Enter'){event.preventDefault();sendBotCmd();}" />
+              <input id="botInput" type="text" placeholder="Ej: cuanto tengo, /consejo o /fie 10$ maria helado" onkeydown="if(event.key==='Enter'){event.preventDefault();sendBotCmd();}" />
               <button onclick="sendBotCmd()">Enviar</button>
               <button class="secondary" onclick="loadCheckin()">Ver Check-in</button>
+              <button class="secondary" onclick="loadBotAdviceUI()">Ver Consejo</button>
             </div>
           </div>
         </section>

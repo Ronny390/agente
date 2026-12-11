@@ -7,6 +7,7 @@ const engine = require('../src/core/financeEngine');
 const { encodeDocument, decodeDocument } = require('../src/storage/firestoreStore');
 const { normalizeGeminiDraft, extractJsonFromText } = require('../src/services/geminiService');
 const { processTelegramUpdate } = require('../src/bot/updateProcessor');
+const { handleBotCommand } = require('../src/bot/commandParser');
 const webhookHandler = require('../api/webhook');
 const cronHandler = require('../api/cron');
 
@@ -579,6 +580,96 @@ async function run() {
   delete process.env.TELEGRAM_BOT_TOKEN;
   delete process.env.TELEGRAM_CHAT_ID;
   console.log('✅ Cron diario sincroniza BCV y envía check-in protegido con CRON_SECRET');
+
+  // 6. Telegram bot sin API: /vendi, /fie, /debo, /recordar, /consejo y flujo de botones business_sale (Pagó ahora vs Fiado)
+  let noApiState = engine.createDefaultLedger({ bcvRate: 100 });
+  noApiState = engine.setAccountInitialBalance(noApiState, { accountId: 'efectivo_usd', balance: 25 });
+  const rVendi = handleBotCommand(noApiState, 'vendi 15$ efectivo 3 helados');
+  assert.notStrictEqual(rVendi.matched, false);
+  assert.strictEqual(rVendi.state.accounts.find(a => a.id === 'efectivo_usd').balance, 40);
+
+  const rFie = handleBotCommand(rVendi.state, '/fie 20$ luis cartera 2026-12-22');
+  assert.notStrictEqual(rFie.matched, false);
+  assert.strictEqual(engine.getFinancialSummary(rFie.state).receivablesUsd, 20);
+
+  const rDebo = handleBotCommand(rFie.state, '/debo 12$ carlos pasaje');
+  assert.notStrictEqual(rDebo.matched, false);
+  assert.strictEqual(engine.getFinancialSummary(rDebo.state).payablesUsd, 12);
+
+  const rRec = handleBotCommand(rDebo.state, '/recordar 2026-12-20 pagar telefono');
+  assert.notStrictEqual(rRec.matched, false);
+  assert.strictEqual(rRec.state.reminders.length, 1);
+
+  const rCons = handleBotCommand(rRec.state, '/consejo');
+  assert.notStrictEqual(rCons.matched, false);
+  assert.ok(rCons.reply.includes('Diagnóstico Rápido y Consejos'));
+
+  // Flujo con Gemini: venta ambigua ("vendí 3 helados por $9 a Marta") pregunta Pagó ahora vs Paga después (Fiado)
+  const saleRes = await processTelegramUpdate(
+    { message: { chat: { id: TEST_CHAT_ID }, text: 'le vendi 3 helados a Marta por 9$' } },
+    botConfig,
+    {
+      ...mockDeps,
+      interpretMessage: async () => normalizeGeminiDraft({
+        action: 'business_sale',
+        amount: 9,
+        currency: 'USD',
+        paidNow: null,
+        personName: 'Marta',
+        description: '3 helados',
+        stockUnitsSold: 3
+      })
+    }
+  );
+  assert.ok(saleRes.draft && saleRes.draft.action === 'business_sale');
+  assert.ok(saleRes.reply.includes('¿Pagó ahora o paga después'));
+
+  const salePickLater = await processTelegramUpdate(
+    { callback_query: { id: 'cb_biz_later', data: `draft:biz_paid:${saleRes.draft.id}:later`, message: { chat: { id: TEST_CHAT_ID }, message_id: 99 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(salePickLater.draft.paidNow, false);
+
+  const saleConfirmLater = await processTelegramUpdate(
+    { callback_query: { id: 'cb_biz_confirm', data: `draft:confirm:${saleRes.draft.id}`, message: { chat: { id: TEST_CHAT_ID }, message_id: 99 } } },
+    botConfig,
+    mockDeps
+  );
+  assert.strictEqual(saleConfirmLater.confirmed, true);
+  assert.ok(engine.getFinancialSummary(storage.getState()).openReceivables.some(l => l.personName === 'Marta' && l.kind === 'business_credit'));
+
+  // Cron respeta botPreferences.dailyCheckinEnabled = false (omite envío si no hay alertas activas)
+  let prefState = engine.setBotPreferences(storage.getState(), {
+    dailyCheckinEnabled: false,
+    reminderAlertsEnabled: false,
+    casheaAlertsEnabled: false
+  });
+  await storage.saveLedgerAsync(prefState);
+  process.env.CRON_SECRET = 'cron-sec-test';
+  process.env.TELEGRAM_BOT_TOKEN = 'tok';
+  process.env.TELEGRAM_CHAT_ID = String(TEST_CHAT_ID);
+  const cronSkippedMsgs = [];
+  const cronSkipReq = new PassThrough();
+  cronSkipReq.method = 'GET';
+  cronSkipReq.headers = { authorization: 'Bearer cron-sec-test' };
+  const cronSkipRes = new PassThrough();
+  cronSkipRes.statusCode = 200;
+  cronSkipRes.setHeader = () => {};
+  await cronHandler(cronSkipReq, cronSkipRes, {
+    storage,
+    fetchBcvRate: async () => ({ ok: true, rate: 950, source: 'cron_test' }),
+    sendTelegramMessage: async (_tok, chatId, msg) => {
+      cronSkippedMsgs.push({ chatId, msg });
+      return { ok: true };
+    }
+  });
+  assert.strictEqual(cronSkipRes.statusCode, 200);
+  assert.strictEqual(cronSkippedMsgs.length, 0);
+  delete process.env.CRON_SECRET;
+  delete process.env.TELEGRAM_BOT_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+  console.log('✅ Ventas negocio con botones, comandos sin API y preferencias del Cron pasaron');
 
   const tmpCheck = path.join(os.tmpdir(), 'unused-phase2-check');
   assert.ok(!fs.existsSync(tmpCheck));

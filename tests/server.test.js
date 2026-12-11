@@ -231,6 +231,58 @@ async function run() {
     assert.strictEqual(healthRes.status, 200);
     assert.strictEqual(JSON.parse(healthRes.raw).ok, true);
 
+    // Rutas de ventas de negocio (fiado + contado), deuda recibida sin cuenta, recordatorios y preferencias de bot
+    const bizCreditRes = await invoke(handler, 'POST', '/api/business/sale', {
+      paidNow: false,
+      amount: 18,
+      inputCurrency: 'USD',
+      personName: 'Carla',
+      description: '3 helados fiados',
+      stockUnitsSold: 3,
+      dueDate: '2026-12-20'
+    });
+    assert.strictEqual(bizCreditRes.status, 200);
+    assert.ok(JSON.parse(bizCreditRes.raw).summary.openReceivables.some(l => l.personName === 'Carla'));
+
+    const debtRes = await invoke(handler, 'POST', '/api/loans', {
+      direction: 'payable',
+      personName: 'Juan',
+      accountId: null,
+      amount: 25,
+      inputCurrency: 'USD',
+      note: 'Prestamo personal'
+    });
+    assert.strictEqual(debtRes.status, 200);
+    assert.strictEqual(JSON.parse(debtRes.raw).summary.payablesUsd, 25);
+
+    const remAddRes = await invoke(handler, 'POST', '/api/reminders/add', {
+      title: 'Cobrar a Carla',
+      dueDate: '2026-12-20',
+      type: 'collect',
+      amount: 18,
+      currency: 'USD'
+    });
+    assert.strictEqual(remAddRes.status, 200);
+    const remId = JSON.parse(remAddRes.raw).summary.reminders[0].id;
+
+    const remDoneRes = await invoke(handler, 'POST', '/api/reminders/done', { reminderId: remId });
+    assert.strictEqual(remDoneRes.status, 200);
+    const remDoneBody = JSON.parse(remDoneRes.raw);
+    assert.strictEqual(remDoneBody.summary.reminders.length, 0);
+    assert.strictEqual(remDoneBody.state.reminders[0].status, 'done');
+
+    const remDelRes = await invoke(handler, 'POST', '/api/reminders/delete', { reminderId: remId });
+    assert.strictEqual(remDelRes.status, 200);
+    assert.strictEqual(JSON.parse(remDelRes.raw).state.reminders.length, 0);
+
+    const prefRes = await invoke(handler, 'POST', '/api/bot/preferences', {
+      dailyCheckinEnabled: false,
+      reminderAlertsEnabled: true,
+      casheaAlertsEnabled: true
+    });
+    assert.strictEqual(prefRes.status, 200);
+    assert.strictEqual(JSON.parse(prefRes.raw).summary.botPreferences.dailyCheckinEnabled, false);
+
     assert.strictEqual(typeof serverExport, 'function');
     console.log('✅ Pruebas del servidor, vista web y seguridad del bot pasaron correctamente.');
   } finally {
