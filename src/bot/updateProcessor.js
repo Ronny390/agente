@@ -1,7 +1,15 @@
 const engine = require('../core/financeEngine');
 const repo = require('../storage/ledgerRepository');
 const tenantStore = require('../storage/tenantStore');
-const { isLicenseActive, resolveAiAccess, todayCaracasISO } = require('../core/saasRules');
+const {
+  isLicenseActive,
+  resolveAiAccess,
+  todayCaracasISO,
+  normalizePackageType,
+  getPackageInfo,
+  getPackageAllowedModules,
+  checkPackageFeatureAccess
+} = require('../core/saasRules');
 const { appendSecurityLog } = require('../security/securityStore');
 const { fetchBcvRate, fetchParallelRate } = require('../services/bcvService');
 const { interpretMessage, askFinancialAdvisor } = require('../services/geminiService');
@@ -766,8 +774,8 @@ async function handleGeminiIntent({
       prestamos: 'quien me debe',
       ayuda: '/ayuda'
     };
-    const res = handleBotCommand(state, queryMap[draftIntent.queryType] || '/saldo');
-    let reply = res.reply;
+    const parsed = handleBotCommand(state, queryMap[draftIntent.queryType] || '/saldo', { packageType: config.packageType || 'full' });
+    let reply = parsed.reply;
     if (!allowedChatId) {
       reply += `\n\n🔒 Tu \`TELEGRAM_CHAT_ID\` es: \`${chatId}\``;
     }
@@ -778,6 +786,25 @@ async function handleGeminiIntent({
   if (draftIntent.action === 'unknown') {
     const sent = await sendMessage(botToken, chatId, draftIntent.reply);
     return { ignored: false, sent, reply: draftIntent.reply };
+  }
+
+  const draftFeatureMap = {
+    add_cashea: 'credits',
+    cashea_purchase: 'credits',
+    add_goal: 'goals',
+    add_fixed_expense: 'fixed',
+    chpa_investment: 'business',
+    business_sale: 'business'
+  };
+  const draftPkgType = normalizePackageType(config.packageType, 'full');
+  const reqFeat = draftFeatureMap[draftIntent.action];
+  if (reqFeat) {
+    const featCheck = checkPackageFeatureAccess(draftPkgType, reqFeat);
+    if (!featCheck.allowed) {
+      const reply = `🔒 ${featCheck.message}`;
+      const sent = await sendMessage(botToken, chatId, reply);
+      return { ignored: false, sent, reply, blockedByPackage: true };
+    }
   }
 
   let effectiveIntent = draftIntent;
@@ -1113,7 +1140,12 @@ async function handleIncomingMessage(msg, config, deps) {
       }
       try {
         const linkedUser = await deps.tenantStore.linkTelegramChatByCode(code, chatId, tenantOpts);
-        const reply = `✅ *¡Cuenta vinculada automáticamente a ${escapeMd(linkedUser.name)}!*\nPlan: *${escapeMd(linkedUser.planTier)}*\nYa puedes usar \`/gasto\`, \`/ingreso\`, \`/saldo\`, \`/vendi\`, \`/fie\` o \`/ayuda\`.`;
+        const linkedPkg = getPackageInfo(linkedUser.packageType).label;
+        const allowedLinked = getPackageAllowedModules(linkedUser.packageType);
+        const cmdHint = allowedLinked.businessEnabled
+          ? '`/gasto`, `/ingreso`, `/saldo`, `/vendi`, `/fie` o `/ayuda`'
+          : '`/gasto`, `/ingreso`, `/saldo`, `/cambiar`, `cashea` o `/ayuda`';
+        const reply = `✅ *¡Cuenta vinculada automáticamente a ${escapeMd(linkedUser.name)}!*\nPaquete: *${escapeMd(linkedPkg)}* · Plan: *${escapeMd(linkedUser.planTier)}*\nYa puedes usar ${cmdHint}.`;
         const sent = await deps.sendMessage(botToken, chatId, reply);
         return { ignored: false, sent, reply, linkedUserId: linkedUser.id };
       } catch (err) {
@@ -1153,11 +1185,13 @@ async function handleIncomingMessage(msg, config, deps) {
       return { ignored: false, sent, reply, licenseExpired: true };
     }
 
+    const activeTenantPkg = normalizePackageType(tenantUser.packageType, 'full');
     activeStorage = createTenantStorageAdapter(deps.tenantStore, tenantUser.id, tenantOpts);
     activeAllowedChatId = String(chatId);
     effectiveConfig = {
       ...config,
       userId: tenantUser.id,
+      packageType: activeTenantPkg,
       hasDashboardPin: true
     };
   } else if (!isAuthorizedChat(chatId, allowedChatId)) {
@@ -1170,9 +1204,13 @@ async function handleIncomingMessage(msg, config, deps) {
   }
 
   let state = await activeStorage.loadLedgerAsync(localLedgerPath);
+  const activePkgType = effectiveConfig.packageType || 'full';
+  if (multiTenant) {
+    state = engine.applyPackageConstraints(state, getPackageAllowedModules(activePkgType));
+  }
 
   if (!hasPhoto && lowerCmd === '/checkin') {
-    const reply = buildDailyCheckInMessage(state);
+    const reply = buildDailyCheckInMessage(state, undefined, { packageType: activePkgType });
     const sent = await deps.sendMessage(botToken, chatId, reply);
     return { ignored: false, sent, reply };
   }
@@ -1229,7 +1267,7 @@ async function handleIncomingMessage(msg, config, deps) {
 
   if (!hasPhoto && text) {
     try {
-      const parsed = handleBotCommand(state, text);
+      const parsed = handleBotCommand(state, text, { packageType: activePkgType });
       if (parsed.matched !== false) {
         if (parsed.state !== state) {
           await activeStorage.saveLedgerAsync(parsed.state, localLedgerPath);

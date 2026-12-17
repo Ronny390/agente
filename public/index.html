@@ -56,12 +56,12 @@
         <div id="landingRefBadge" class="badge-pill ok" style="display:none; margin-bottom:10px;"></div>
         <div class="landing-points">
           <div class="landing-point">
-            <strong>Saldo disponible real ($ / Bs)</strong>
-            <span>Calcula liquidez neta descontando obligaciones Cashea, compromisos fijos y reservas.</span>
+            <strong>Elige tu modo: Personal, Negocio o Completo</strong>
+            <span>Usa solo las herramientas que necesitas hoy: tus finanzas del hogar, tu emprendimiento o ambos.</span>
           </div>
           <div class="landing-point">
-            <strong>Control de tasas y traspasos</strong>
-            <span>Cambia $ ↔ Bs entre tus cuentas propias sin distorsionar ingresos ni egresos.</span>
+            <strong>Saldo disponible real ($ / Bs)</strong>
+            <span>Calcula liquidez neta descontando obligaciones, compromisos fijos o capital invertido.</span>
           </div>
           <div class="landing-point">
             <strong>Bot en Telegram + Modo offline</strong>
@@ -163,11 +163,20 @@
                   </button>
                 </div>
               </div>
+              <div class="full">
+                <label>¿Para qué la vas a usar? (Paquete)</label>
+                <select id="reqPackage" onchange="updatePublicRequestSummary()">
+                  <option value="personal">Pack Personal — Finanzas del hogar, Cashea y metas</option>
+                  <option value="business">Pack Negocio — Ventas, fiados, stock y ganancia</option>
+                  <option value="full">Suite Completa — Personal + Negocio juntos</option>
+                </select>
+              </div>
               <div>
                 <label>Plan deseado</label>
                 <select id="reqTier" onchange="updatePublicRequestSummary()">
-                  <option value="basic">Básico ($1/mes · $7/año)</option>
-                  <option value="pro_byok">Pro con tu Gemini ($2/mes · $12/año)</option>
+                  <option value="basic">Básico</option>
+                  <option value="pro_byok">Pro con tu Gemini</option>
+                  <option value="pro_managed">Pro Todo Incluido</option>
                 </select>
               </div>
               <div>
@@ -326,11 +335,19 @@
             <input id="admNewPin" type="text" placeholder="Ej. Cliente*26" />
           </div>
           <div>
+            <label>Paquete de uso</label>
+            <select id="admNewPackage" onchange="updateAdminCreatePreview()">
+              <option value="personal">Pack Personal (Hogar / Cashea / Metas)</option>
+              <option value="business">Pack Negocio (Ventas / Stock / Fiados)</option>
+              <option value="full" selected>Suite Completa (Personal + Negocio)</option>
+            </select>
+          </div>
+          <div>
             <label>Plan</label>
             <select id="admNewTier">
-              <option value="basic">Básico ($1/mes · $7/año)</option>
-              <option value="pro_byok">Pro — Tu API Gemini ($2/mes · $12/año)</option>
-              <option value="pro_managed">Pro Todo Incluido ($3/mes · $20/año)</option>
+              <option value="basic">Básico</option>
+              <option value="pro_byok">Pro — Tu API Gemini</option>
+              <option value="pro_managed">Pro Todo Incluido</option>
             </select>
           </div>
           <div>
@@ -514,23 +531,27 @@
       <nav class="drawer-nav">
         <button type="button" class="nav-item active" data-view="home" onclick="openAppView('home', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-          <span>Inicio</span>
+          <span id="navHomeLabel">Inicio</span>
         </button>
-        <button type="button" class="nav-item" data-view="operate" onclick="openAppView('operate', this)">
+        <button type="button" class="nav-item" data-view="operate" onclick="openPrimaryRegister()">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>Movimientos rápidos</span>
+          <span id="navOperateLabel">Movimientos rápidos</span>
+        </button>
+        <button type="button" class="nav-item" id="navInventoryBtn" data-view="inventory" style="display:none;" onclick="openBusinessQuickAction('inventory')">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          <span id="navInventoryLabel">Inventario y Stock</span>
         </button>
         <button type="button" class="nav-item" data-view="accounts" onclick="openAppView('accounts', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-          <span>Cuentas y Saldos</span>
+          <span id="navAccountsLabel">Cuentas y Saldos</span>
         </button>
         <button type="button" class="nav-item" data-view="charts" onclick="openAppView('charts', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-          <span>Gráficos y Metas</span>
+          <span id="navChartsLabel">Gráficos y Metas</span>
         </button>
         <button type="button" class="nav-item" data-view="tables" onclick="openAppView('tables', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
-          <span>Historial y Cuotas</span>
+          <span id="navTablesLabel">Historial y Cuotas</span>
         </button>
         <button type="button" class="nav-item" id="navBotBtn" data-view="bot" onclick="openAppView('bot', this)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -600,8 +621,8 @@
               <div class="wallet-hero-card">
                 <div class="card-order-head" style="margin-bottom:4px;">
                   <div class="wallet-hero-top">
-                    <span class="wallet-hero-label">Saldo disponible</span>
-                    <span class="wallet-hero-badge">Billetera $ / Bs</span>
+                    <span class="wallet-hero-label" id="heroBalanceLabel">Saldo disponible</span>
+                    <span class="wallet-hero-badge" id="heroPackageBadge">Billetera $ / Bs</span>
                   </div>
                   <div class="order-arrows">
                     <button type="button" onclick="moveOrderItem('home','home_kpis',-1)" title="Subir">↑</button>
@@ -611,9 +632,13 @@
                 <div id="kpiRealFree" class="kpi-val hero-balance ok">$0.00</div>
                 <div id="kpiRealFreeSub" class="wallet-hero-sub">Liquidez disponible tras obligaciones y reservas</div>
                 <div class="wallet-hero-actions">
-                  <button type="button" class="hero-btn hero-btn-primary" onclick="openQuickExpense()">
+                  <button type="button" class="hero-btn hero-btn-primary" id="heroBtnExpense" onclick="openQuickExpense()">
                     <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     <span>Egreso</span>
+                  </button>
+                  <button type="button" class="hero-btn" id="heroBtnSell" style="display:none;" onclick="openBusinessQuickAction('sale_now')">
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                    <span>Vender</span>
                   </button>
                   <button type="button" class="hero-btn" onclick="openOperateSubtab('income')">
                     <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -622,6 +647,10 @@
                   <button type="button" class="hero-btn" onclick="openOperateSubtab('transfer')">
                     <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                     <span>Cambiar / Pasar</span>
+                  </button>
+                  <button type="button" class="hero-btn" id="heroBtnInv" style="display:none;" onclick="openBusinessQuickAction('inventory')">
+                    <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                    <span>Inventario</span>
                   </button>
                 </div>
               </div>
@@ -637,7 +666,7 @@
                   <div id="kpiCashea" class="kpi-val warn">$0.00</div>
                   <div id="kpiCasheaSub" class="kpi-sub">0 cuotas activas</div>
                 </div>
-                <div class="kpi-mini-card">
+                <div class="kpi-mini-card" id="kpiCommittedCard">
                   <div class="kpi-label" id="kpiCommittedLabel">Fondo de reserva y metas</div>
                   <div id="kpiCommitted" class="kpi-val">$0.00</div>
                   <div id="kpiCommittedSub" class="kpi-sub">Compromisos pendientes + metas</div>
@@ -673,9 +702,12 @@
                 </div>
               </div>
               <div class="quick-links-grid">
-                <button type="button" class="secondary" onclick="openAppView('tables')">Movimientos y Cuotas</button>
-                <button type="button" class="secondary" onclick="openAppView('charts')">Gráficos y Metas</button>
-                <button type="button" class="secondary" onclick="openOperateSubtab('cashea')">Pagar Cuota / Crédito</button>
+                <button type="button" class="secondary" id="quickBtnTables" onclick="openAppView('tables')">Movimientos y Cuotas</button>
+                <button type="button" class="secondary" id="quickBtnCharts" onclick="openAppView('charts')">Gráficos y Metas</button>
+                <button type="button" class="secondary" id="quickBtnCredits" onclick="openOperateSubtab('cashea')">Pagar Cuota / Crédito</button>
+                <button type="button" class="secondary" id="quickBtnBusiness" style="display:none;" onclick="openBusinessQuickAction('sale_now')">Registrar Venta / Negocio</button>
+                <button type="button" class="secondary" id="quickBtnBuyStock" style="display:none;" onclick="openBusinessQuickAction('invest')">Comprar Mercancía / Stock</button>
+                <button type="button" class="secondary" id="quickBtnInventory" style="display:none;" onclick="openBusinessQuickAction('inventory')">Inventario Corto</button>
                 <button type="button" class="secondary" onclick="openAppView('config')">Configurar Cuentas</button>
               </div>
             </div>
@@ -700,20 +732,20 @@
           <div class="card">
             <div class="operate-nav">
               <div class="operate-primary-row">
-                <div class="operate-primary-tabs">
-                  <button class="tab-btn active" onclick="showTab('expense', this)">Egreso</button>
-                  <button class="tab-btn" onclick="showTab('income', this)">Ingreso</button>
+                <div class="operate-primary-tabs" id="operatePrimaryTabs">
+                  <button class="tab-btn active" id="tabBtnExpense" onclick="showTab('expense', this)">Egreso</button>
+                  <button class="tab-btn" id="tabBtnIncome" onclick="showTab('income', this)">Ingreso</button>
                   <button class="tab-btn" id="tabBtnTransfer" onclick="showTab('transfer', this)">Cambiar</button>
                 </div>
                 <button type="button" class="small secondary operate-more-btn" id="btnToggleMoreOperate" onclick="toggleOperateMoreTabs()">Más ▾</button>
               </div>
               <div class="operate-secondary-tabs" id="operateSecondaryTabs" style="display:none;">
                 <button class="tab-btn" id="tabBtnCredits" onclick="showTab('cashea', this)">Obligaciones / Cashea</button>
-                <button class="tab-btn" onclick="showTab('planned', this)">Compromisos</button>
+                <button class="tab-btn" id="tabBtnPlanned" onclick="showTab('planned', this)">Compromisos</button>
                 <button class="tab-btn" id="tabBtnBusiness" onclick="showTab('chpa', this)">Emprendimiento</button>
-                <button class="tab-btn" onclick="showTab('loans', this)">Por cobrar</button>
-                <button class="tab-btn" onclick="showTab('goals', this)">Reserva / Metas</button>
-                <button class="tab-btn" onclick="showTab('fixed', this)">Compromisos fijos</button>
+                <button class="tab-btn" id="tabBtnLoans" onclick="showTab('loans', this)">Por cobrar</button>
+                <button class="tab-btn" id="tabBtnGoals" onclick="showTab('goals', this)">Reserva / Metas</button>
+                <button class="tab-btn" id="tabBtnFixed" onclick="showTab('fixed', this)">Compromisos fijos</button>
               </div>
             </div>
 
@@ -807,7 +839,7 @@
                     <option value="parallel">Paralela</option>
                   </select>
                 </div>
-                <div class="full">
+                <div class="full" id="incIsChpaWrap">
                   <label><input id="incIsChpa" type="checkbox" style="width:auto;" /> <span id="incIsChpaLabel">Es retorno de Emprendimiento (descuenta capital pendiente antes de contar ganancia)</span></label>
                 </div>
                 <div class="full">
@@ -936,54 +968,89 @@
             </div>
 
             <div id="tab-chpa" class="tab-pane" style="display:none;">
-              <div class="form-grid">
-                <div class="full">
-                  <label>¿Qué deseas registrar en tu negocio?</label>
-                  <select id="chpaMode" onchange="toggleChpaMode()">
-                    <option value="sale_now">Venta de contado (Pagó ahora)</option>
-                    <option value="sale_credit">Venta fiada (Paga después)</option>
-                    <option value="invest">Invertir capital / Comprar insumos</option>
-                  </select>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <div class="subtabs subtabs-3" style="margin-bottom:0; flex:1 1 260px;">
+                  <button type="button" class="subtab-btn active" id="chpaSubTabSale" onclick="setChpaSubView('sale')">Vender</button>
+                  <button type="button" class="subtab-btn" id="chpaSubTabInvest" onclick="setChpaSubView('invest')">Comprar</button>
+                  <button type="button" class="subtab-btn" id="chpaSubTabInventory" onclick="setChpaSubView('inventory')">Inventario</button>
                 </div>
-                <div id="chpaAccountGroup">
-                  <label id="chpaAccountLabel">Cuenta donde entra el pago</label>
-                  <select id="chpaAccount"></select>
+                <button type="button" class="small secondary" onclick="openBusinessConfigModal()">⚙ Negocio</button>
+              </div>
+
+              <div id="bizMiniKpis" class="kpi-mini-grid" style="margin-bottom:12px;"></div>
+
+              <div id="chpaFormPane">
+                <div class="form-grid">
+                  <div class="full" id="chpaModeGroup">
+                    <label>Modalidad</label>
+                    <select id="chpaMode" onchange="toggleChpaMode()">
+                      <option value="sale_now">Venta de contado (Pagó todo)</option>
+                      <option value="sale_partial">Abono parcial (Paga una parte, fía el resto)</option>
+                      <option value="sale_credit">Venta fiada (Paga después)</option>
+                      <option value="invest">Comprar mercancía / Insumo (Saca de cuenta)</option>
+                    </select>
+                  </div>
+                  <div class="full" id="chpaProductGroup">
+                    <label id="chpaProductLabel">Producto o Insumo (Catálogo corto)</label>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                      <select id="chpaProductSelect" style="flex:1;" onchange="onChpaProductChange()">
+                        <option value="">-- Libre / Sin producto específico --</option>
+                      </select>
+                      <button type="button" class="small secondary" onclick="openProductModal()" title="Crear producto o insumo">+ Nuevo</button>
+                    </div>
+                  </div>
+                  <div>
+                    <label id="chpaStockLabel">Cantidad (descontar stock)</label>
+                    <input id="chpaStock" type="number" step="any" value="1" min="0" oninput="onChpaQuantityOrCurrencyChange()" />
+                  </div>
+                  <div>
+                    <label>Moneda</label>
+                    <select id="chpaCurrency" onchange="onChpaQuantityOrCurrencyChange()">
+                      <option value="USD">Dólares ($)</option>
+                      <option value="Bs">Bolívares (Bs)</option>
+                    </select>
+                  </div>
+                  <div id="chpaAccountGroup">
+                    <label id="chpaAccountLabel">Cuenta donde entra el pago</label>
+                    <select id="chpaAccount" onchange="updateChpaPreview()"></select>
+                  </div>
+                  <div>
+                    <label id="chpaAmountLabel">Monto total</label>
+                    <input id="chpaAmount" type="text" inputmode="decimal" placeholder="Ej. 15" oninput="updateChpaPreview()" />
+                  </div>
+                  <div id="chpaPaidAmountGroup" style="display:none;">
+                    <label>Abono recibido ahora</label>
+                    <input id="chpaPaidAmount" type="text" inputmode="decimal" placeholder="Ej. 5" oninput="updateChpaPreview()" />
+                  </div>
+                  <div id="chpaPersonGroup" style="display:none;">
+                    <label>Cliente que paga después</label>
+                    <input id="chpaPerson" type="text" placeholder="Nombre del cliente" />
+                  </div>
+                  <div id="chpaDueDateGroup" style="display:none;">
+                    <label>Fecha de cobro (recordatorio)</label>
+                    <input id="chpaDueDate" type="date" />
+                  </div>
+                  <div>
+                    <label>Fecha</label>
+                    <input id="chpaDate" type="date" />
+                  </div>
+                  <div>
+                    <label id="chpaDescLabel">Detalle / Nota</label>
+                    <input id="chpaDesc" type="text" placeholder="Ej. 3 helados / Compra lotes" />
+                  </div>
+                  <div class="full subtitle" id="chpaPreview" style="font-size:0.81rem;"></div>
+                  <div class="full">
+                    <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Venta de Contado</button>
+                  </div>
                 </div>
-                <div>
-                  <label>Moneda</label>
-                  <select id="chpaCurrency">
-                    <option value="USD">Dólares ($)</option>
-                    <option value="Bs">Bolívares (Bs)</option>
-                  </select>
+              </div>
+
+              <div id="chpaInventoryPane" style="display:none;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                  <div class="subtitle" style="margin:0;">Registra tus productos o insumos con su costo de compra, precio de venta y stock mínimo.</div>
+                  <button type="button" class="small" onclick="openProductModal()">+ Nuevo Artículo</button>
                 </div>
-                <div>
-                  <label id="chpaAmountLabel">Monto de la venta</label>
-                  <input id="chpaAmount" type="text" inputmode="decimal" placeholder="15" />
-                </div>
-                <div>
-                  <label id="chpaStockLabel">Unidades vendidas (descontar stock)</label>
-                  <input id="chpaStock" type="number" value="0" min="0" />
-                </div>
-                <div id="chpaPersonGroup" style="display:none;">
-                  <label>Cliente que paga después</label>
-                  <input id="chpaPerson" type="text" placeholder="Nombre del cliente" />
-                </div>
-                <div id="chpaDueDateGroup" style="display:none;">
-                  <label>Fecha de cobro (recordatorio)</label>
-                  <input id="chpaDueDate" type="date" />
-                </div>
-                <div>
-                  <label>Fecha</label>
-                  <input id="chpaDate" type="date" />
-                </div>
-                <div>
-                  <label id="chpaDescLabel">Producto / detalle</label>
-                  <input id="chpaDesc" type="text" placeholder="Ej. 3 helados / Cartera" />
-                </div>
-                <div class="full" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
-                  <button id="chpaSubmitBtn" onclick="submitChpa()">Registrar Venta de Contado</button>
-                  <button type="button" class="small secondary" onclick="openBusinessConfigModal()">⚙ Personalizar negocio</button>
-                </div>
+                <div id="bizProductsGrid" class="accounts-grid"></div>
               </div>
             </div>
 
@@ -1114,10 +1181,18 @@
         <section id="view-charts" class="app-view" style="display:none;">
           <div class="card" style="margin-bottom:14px;">
             <div class="tx-toolbar" style="margin-bottom:8px;">
-              <h3 style="margin:0;">Proyección del Período, Compromisos Fijos y Metas</h3>
+              <h3 style="margin:0;" id="projSectionTitle">Proyección del Período, Compromisos Fijos y Metas</h3>
               <span id="projMonthLabel" class="subtitle"></span>
             </div>
             <div id="projectionGrid" class="kpis" style="margin-bottom:0;"></div>
+          </div>
+
+          <div class="card" id="bizChartSummaryCard" style="display:none; margin-bottom:14px;">
+            <div class="tx-toolbar" style="margin-bottom:8px;">
+              <h3 style="margin:0;" id="bizChartSummaryTitle">Resumen Comercial del Negocio</h3>
+              <button type="button" class="small secondary" onclick="openBusinessQuickAction('inventory')">Ver Inventario →</button>
+            </div>
+            <div id="bizProjectionGrid" class="kpis" style="margin-bottom:0;"></div>
           </div>
 
           <div class="card">
@@ -1187,7 +1262,7 @@
               <div class="table-wrap" id="casheaTable"></div>
             </div>
 
-            <div class="card" data-card-id="tbl_planned">
+            <div class="card" id="plannedListSection" data-card-id="tbl_planned">
               <div class="card-order-head">
                 <h3 style="margin:0;">Compromisos Pendientes</h3>
                 <div class="order-arrows">
@@ -1303,10 +1378,19 @@
               <div id="saasBillingInstructionsBox" class="bot-box" style="min-height:auto; margin-bottom:12px; font-family:var(--font-sans); line-height:1.55;">Cargando datos de pago...</div>
               <div class="form-grid">
                 <div>
+                  <label>Paquete deseado</label>
+                  <select id="saasPayPackage" onchange="updateSaasPayPreview()">
+                    <option value="personal">Pack Personal</option>
+                    <option value="business">Pack Negocio</option>
+                    <option value="full">Suite Completa (Personal + Negocio)</option>
+                  </select>
+                </div>
+                <div>
                   <label>Plan deseado</label>
                   <select id="saasPayTier" onchange="updateSaasPayPreview()">
-                    <option value="basic">Básico ($1/mes · $7/año)</option>
-                    <option value="pro_byok">Pro — Tu API Gemini ($2/mes · $12/año)</option>
+                    <option value="basic">Básico</option>
+                    <option value="pro_byok">Pro — Tu API Gemini</option>
+                    <option value="pro_managed">Pro Todo Incluido</option>
                   </select>
                 </div>
                 <div>
@@ -1471,8 +1555,9 @@
 
             <!-- Subtab Módulos -->
             <div id="cfg-sub-modules" class="cfg-subpane" style="display:none;">
+              <div id="cfgPackageBanner" class="bot-box" style="min-height:auto; margin-bottom:12px; font-family:var(--font-sans); line-height:1.45; display:none;"></div>
               <div class="toggle-list">
-                <label class="toggle-row" for="cfgCreditsEnabled">
+                <label class="toggle-row" id="cfgCreditsRow" for="cfgCreditsEnabled">
                   <div>
                     <span class="toggle-title">Créditos y Cuotas (Cashea, Krece, Tarjeta)</span>
                     <span class="toggle-desc">Pestaña, tabla de cuotas pendientes y deuda.</span>
@@ -1483,7 +1568,7 @@
                   </span>
                 </label>
 
-                <label class="toggle-row" for="cfgBusinessEnabled">
+                <label class="toggle-row" id="cfgBusinessRow" for="cfgBusinessEnabled">
                   <div>
                     <span class="toggle-title">Emprendimiento / Negocio</span>
                     <span class="toggle-desc">Inversión, capital por recuperar, stock y ganancias.</span>
@@ -1494,7 +1579,7 @@
                   </span>
                 </label>
 
-                <label class="toggle-row" for="cfgPlanEnabled">
+                <label class="toggle-row" id="cfgPlanningRow" for="cfgPlanEnabled">
                   <div>
                     <span class="toggle-title">Planificación automática de cobros</span>
                     <span class="toggle-desc">Tramos de ingreso y cálculo automático de apartado.</span>
@@ -1506,7 +1591,7 @@
                 </label>
               </div>
               <hr class="section-divider" />
-              <div class="form-grid" style="margin-bottom:12px;">
+              <div class="form-grid" id="cfgCreditLabelWrap" style="margin-bottom:12px;">
                 <div>
                   <label>Nombre del módulo de créditos</label>
                   <input id="cfgCreditLabel" type="text" placeholder="Créditos / Cashea" />
@@ -1515,7 +1600,7 @@
                   <button type="button" class="secondary" style="width:100%;" onclick="cfgSaveModules()">Guardar nombre</button>
                 </div>
               </div>
-              <div class="card-subblock">
+              <div class="card-subblock" id="cfgBusinessCard">
                 <div style="font-size:0.9rem; font-weight:700; margin-bottom:8px;">Nombre de tu Emprendimiento / Negocio</div>
                 <div class="form-grid">
                   <div>
@@ -1664,23 +1749,27 @@
         </div>
       </main>
       <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Navegación rápida">
-        <button type="button" class="mbn-item active" data-view="home" onclick="openAppView('home')">
+        <button type="button" class="mbn-item active" id="mbnHomeBtn" data-view="home" onclick="openAppView('home')">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           <span>Inicio</span>
         </button>
-        <button type="button" class="mbn-item" data-view="accounts" onclick="openAppView('accounts')">
+        <button type="button" class="mbn-item" id="mbnAccountsBtn" data-view="accounts" onclick="openAppView('accounts')">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
           <span>Cuentas</span>
         </button>
-        <button type="button" class="mbn-item mbn-cta" data-view="operate" onclick="openQuickExpense()" aria-label="Registrar gasto o movimiento">
+        <button type="button" class="mbn-item" id="mbnInventoryBtn" data-view="inventory" style="display:none;" onclick="openBusinessQuickAction('inventory')">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          <span id="mbnInventoryLabel">Inventario</span>
+        </button>
+        <button type="button" class="mbn-item mbn-cta" id="mbnRegisterBtn" data-view="operate" onclick="openPrimaryRegister()" aria-label="Registrar movimiento">
           <span class="mbn-cta-circle">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </span>
-          <span>Registrar</span>
+          <span id="mbnRegisterLabel">Registrar</span>
         </button>
-        <button type="button" class="mbn-item" data-view="tables" onclick="openAppView('tables')">
+        <button type="button" class="mbn-item" id="mbnTablesBtn" data-view="tables" onclick="openAppView('tables')">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
-          <span>Historial</span>
+          <span id="mbnTablesLabel">Historial</span>
         </button>
         <button type="button" class="mbn-item" onclick="toggleSideDrawer(true)">
           <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>

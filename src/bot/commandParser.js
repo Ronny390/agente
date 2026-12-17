@@ -1,4 +1,5 @@
 const engine = require('../core/financeEngine');
+const { normalizePackageType, getPackageAllowedModules, checkPackageFeatureAccess } = require('../core/saasRules');
 
 const ACCOUNT_ALIASES = {
   efectivo: 'efectivo_usd',
@@ -65,11 +66,18 @@ function formatAccountsHint(accounts) {
   return accounts.map(a => a.name).join(', ');
 }
 
-function formatSummaryText(summary, projection = null) {
+function formatSummaryText(summary, projection = null, options = {}) {
   const f = engine.formatMoneyVE;
+  const packageType = normalizePackageType(options.packageType, 'full');
+  const allowed = getPackageAllowedModules(packageType);
+  const creditsOn = allowed.creditsEnabled && (!summary.modulesConfig || summary.modulesConfig.creditsEnabled !== false);
+  const bizOn = allowed.businessEnabled && (!summary.modulesConfig || summary.modulesConfig.businessEnabled !== false);
+  const goalsOn = allowed.goalsEnabled;
+  const fixedOn = allowed.fixedEnabled;
   const parTxt = summary.parallelRate > 0 ? ` | Paralelo: ${f(summary.parallelRate)} Bs/$` : '';
+  const brandTitle = packageType === 'business' ? 'Negocio $ / Bs' : 'Billetera $ / Bs';
   const lines = [
-    `📊 *Resumen Financiero — Billetera $ / Bs* (BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}${parTxt})`,
+    `📊 *Resumen Financiero — ${brandTitle}* (BCV: ${summary.bcvRate > 0 ? `${f(summary.bcvRate)} Bs/$` : 'Sin definir'}${parTxt})`,
     '',
     '*Cuentas:*'
   ];
@@ -97,16 +105,25 @@ function formatSummaryText(summary, projection = null) {
     lines.push(`📤 Egresos totales (${projection.currentMonth}): $${f(projection.expensesThisMonthUsd)} (${periodLabel}: $${f(Math.abs(netPeriod))})`);
   }
   const commitmentsTotal = engine.round2(
-    summary.casheaPendingUsd + summary.plannedPendingUsd + summary.houseReservedUsd + (summary.fixedPendingThisMonthUsd || 0)
+    (creditsOn ? summary.casheaPendingUsd : 0) +
+    summary.plannedPendingUsd +
+    summary.houseReservedUsd +
+    (fixedOn ? (summary.fixedPendingThisMonthUsd || 0) : 0)
   );
-  lines.push(`🧾 Obligaciones por pagar (Cashea): $${f(summary.casheaPendingUsd)}`);
-  lines.push(`📌 Compromisos pendientes: $${f(commitmentsTotal)} (Plan: $${f(summary.plannedPendingUsd)} | Reserva: $${f(summary.houseReservedUsd)}${summary.fixedPendingThisMonthUsd > 0 ? ` | Fijos: $${f(summary.fixedPendingThisMonthUsd)}` : ''})`);
-  lines.push(`🎯 Fondo de reserva / Metas: $${f(summary.goalsSavedUsd)}`);
+  if (creditsOn) {
+    lines.push(`🧾 Obligaciones por pagar (Cashea): $${f(summary.casheaPendingUsd)}`);
+  }
+  if (commitmentsTotal > 0 || !bizOn) {
+    lines.push(`📌 Compromisos pendientes: $${f(commitmentsTotal)} (Plan: $${f(summary.plannedPendingUsd)} | Reserva: $${f(summary.houseReservedUsd)}${fixedOn && summary.fixedPendingThisMonthUsd > 0 ? ` | Fijos: $${f(summary.fixedPendingThisMonthUsd)}` : ''})`);
+  }
+  if (goalsOn && (summary.goalsSavedUsd > 0 || packageType !== 'business')) {
+    lines.push(`🎯 Fondo de reserva / Metas: $${f(summary.goalsSavedUsd)}`);
+  }
   lines.push(`✅ *Saldo disponible:* $${f(summary.realAvailableUsd)}`);
   if (summary.commitmentShortfallUsd > 0) {
     lines.push(`⚠️ *Por cubrir para compromisos:* $${f(summary.commitmentShortfallUsd)}`);
   }
-  if (summary.fixedMonthlyTotalUsd > 0) {
+  if (fixedOn && summary.fixedMonthlyTotalUsd > 0) {
     lines.push(`📅 Compromisos fijos mensuales: $${f(summary.fixedPendingThisMonthUsd)} pend. (de $${f(summary.fixedMonthlyTotalUsd)}/mes)`);
   }
   lines.push('');
@@ -114,8 +131,10 @@ function formatSummaryText(summary, projection = null) {
   if (summary.payablesUsd > 0) {
     lines.push(`🔴 Debes (préstamos): ~$${f(summary.payablesUsd)}`);
   }
-  const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
-  lines.push(`💼 Capital en ${bizName} por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
+  if (bizOn) {
+    const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Emprendimiento';
+    lines.push(`💼 Capital en ${bizName} por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia: $${f(summary.chpa.netProfitUsd)}`);
+  }
   if (Array.isArray(summary.dueAlerts) && summary.dueAlerts.length > 0) {
     lines.push(`⏰ Alertas pendientes (hoy/vencidas): ${summary.dueAlerts.length} (escribe /alertas)`);
   }
@@ -185,34 +204,36 @@ function extractAmountAndAccount(tokens, accounts) {
   };
 }
 
-function handleNaturalQuery(state, text) {
+function handleNaturalQuery(state, text, options = {}) {
   const lower = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const packageType = normalizePackageType(options.packageType, 'full');
+  const allowed = getPackageAllowedModules(packageType);
   const summary = engine.getFinancialSummary(state);
   const projection = engine.getFinancialProjection(state);
   const f = engine.formatMoneyVE;
 
   if (/(ayuda|comandos|que puedes hacer|menu)/.test(lower)) {
-    return {
-      state,
-      reply: [
-        '📌 *Comandos rápidos (sin necesidad de IA)*',
-        '',
-        'Puedes escribir directo sin `/` indicando cuenta:',
-        '• `gaste 500bs bdv almuerzo` o `/gasto 500bs bdv almuerzo`',
-        '• `ingreso 20$ binance venta` o `/ingreso 20$ binance venta`',
-        '• `vendi 6$ bdv 3 helados` o `/vendi 6$ bdv 3 helados`',
-        '• `fie 6$ ana 3 helados` o `/fie 6$ ana 3 helados`',
-        '• `cambiar 20$ binance a bdv` o `/transferir 20$ binance bdv`',
-        '• `preste 10$ efectivo Carlos` o `/debo 20$ maria`',
-        '• `/recordar 2026-12-15 cobrar 20$ a Luis`',
-        '',
-        'Consultas y análisis:',
-        '• `saldo`, `egresos del mes`, `cuentas por cobrar`, `alertas`, `/consejo`',
-        '• `/proyeccion` · `/bcv` · `/tasa monto` · `/paralelo monto` · `/dashboard`',
-        '',
-        `Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`
-      ].join('\n')
-    };
+    const cmdLines = [
+      '📌 *Comandos rápidos (sin necesidad de IA)*',
+      '',
+      'Puedes escribir directo sin `/` indicando cuenta:',
+      '• `gaste 500bs bdv almuerzo` o `/gasto 500bs bdv almuerzo`',
+      '• `ingreso 20$ binance venta` o `/ingreso 20$ binance venta`'
+    ];
+    if (allowed.businessEnabled) {
+      cmdLines.push('• `vendi 6$ bdv 3 helados` o `/vendi 6$ bdv 3 helados`');
+      cmdLines.push('• `fie 6$ ana 3 helados` o `/fie 6$ ana 3 helados`');
+    }
+    cmdLines.push('• `cambiar 20$ binance a bdv` o `/transferir 20$ binance bdv`');
+    cmdLines.push('• `preste 10$ efectivo Carlos` o `/debo 20$ maria`');
+    cmdLines.push('• `/recordar 2026-12-15 cobrar 20$ a Luis`');
+    cmdLines.push('');
+    cmdLines.push('Consultas y análisis:');
+    cmdLines.push(`• \`saldo\`, \`egresos del mes\`, \`cuentas por cobrar\`, \`alertas\`, \`/consejo\`${allowed.creditsEnabled ? ', `cashea`' : ''}${allowed.businessEnabled ? ', `negocio`' : ''}`);
+    cmdLines.push('• `/proyeccion` · `/bcv` · `/tasa monto` · `/paralelo monto` · `/dashboard`');
+    cmdLines.push('');
+    cmdLines.push(`Cuentas disponibles: ${formatAccountsHint(summary.accounts)}`);
+    return { state, reply: cmdLines.join('\n') };
   }
 
   if (/(cuanto gaste|que gaste|mis egresos|egresos del mes|mis ingresos|ingresos del mes|excedente|deficit|compromisos fijos|proyeccion|fondo de reserva)/.test(lower) && !/\d/.test(lower)) {
@@ -269,6 +290,10 @@ function handleNaturalQuery(state, text) {
   }
 
   if (/(cashea|cuota|obligaciones|pasivos|debo|deuda)/.test(lower)) {
+    const crCheck = checkPackageFeatureAccess(packageType, 'credits');
+    if (!crCheck.allowed) {
+      return { state, reply: `🔒 ${crCheck.message}` };
+    }
     if (summary.pendingInstallments.length === 0) {
       return { state, reply: '✅ No tienes obligaciones de Cashea/créditos pendientes.' };
     }
@@ -282,11 +307,41 @@ function handleNaturalQuery(state, text) {
     };
   }
 
+  if (/(inventario|stock|mercancia|productos)/.test(lower)) {
+    const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+    if (!bizCheck.allowed) {
+      return { state, reply: `🔒 ${bizCheck.message}` };
+    }
+    const items = summary.products || [];
+    const biz = summary.businessConfig || { name: 'Negocio', unitLabel: 'unid' };
+    if (items.length === 0) {
+      return {
+        state,
+        reply: `📦 *Inventario de ${biz.name}*\nAún no has creado productos en tu catálogo corto.\nStock global: ${summary.chpa.stockUnits} ${biz.unitLabel} · Capital por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)}`
+      };
+    }
+    const lines = [`📦 *Inventario corto — ${biz.name}*`];
+    for (const p of items.slice(0, 12)) {
+      const alert = p.isLowStock ? ' ⚠️ Bajo' : '';
+      const priceTxt = p.kind === 'sale' && p.priceUsd > 0 ? ` · Venta: $${f(p.priceUsd)}` : '';
+      lines.push(`• ${p.name}: *${p.stock} ${p.unit}*${alert} (Costo: $${f(p.costUsd)}${priceTxt})`);
+    }
+    lines.push('');
+    lines.push(`Valor en mercancía: $${f(summary.inventoryCostUsd)} costo · $${f(summary.inventoryRetailUsd)} venta.`);
+    return { state, reply: lines.join('\n') };
+  }
+
   if (/(emprendimiento|negocio|cachapa|chpa|jojoto|ganancia)/.test(lower)) {
+    const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+    if (!bizCheck.allowed) {
+      return { state, reply: `🔒 ${bizCheck.message}` };
+    }
     const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
+    const lowCount = Number(summary.lowStockCount || 0);
+    const lowTxt = lowCount > 0 ? ` · ⚠️ ${lowCount} producto(s) bajos` : '';
     return {
       state,
-      reply: `💼 ${biz.name} → Capital por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${f(summary.chpa.netProfitUsd)} | Stock: ${summary.chpa.stockUnits} ${biz.unitLabel}`
+      reply: `💼 ${biz.name} → Capital por recuperar: $${f(summary.chpa.capitalInvestedPendingUsd)} | Ganancia neta: $${f(summary.chpa.netProfitUsd)} | Productos: ${(summary.products || []).length} (Stock global: ${summary.chpa.stockUnits} ${biz.unitLabel}${lowTxt})`
     };
   }
 
@@ -320,7 +375,7 @@ function handleNaturalQuery(state, text) {
   }
 
   if (/(saldo|cuanto tengo|disponible|resumen|libre|liquidez|balance|flujo|como voy)/.test(lower)) {
-    return { state, reply: formatSummaryText(summary, projection) };
+    return { state, reply: formatSummaryText(summary, projection, { packageType }) };
   }
 
   return null;
@@ -482,7 +537,8 @@ function parseCommandReminder(state, tokens) {
 /**
  * Procesa comandos rápidos estilo Telegram y frases estructuradas sin API contra el motor determinista.
  */
-function handleBotCommand(state, rawText) {
+function handleBotCommand(state, rawText, options = {}) {
+  const packageType = normalizePackageType(options.packageType, 'full');
   const text = String(rawText || '').trim();
   if (!text) {
     return { state, reply: 'Escribe una consulta (ej. "saldo", "egresos del mes") o movimiento (ej. `gaste 500bs bdv almuerzo`).' };
@@ -493,7 +549,7 @@ function handleBotCommand(state, rawText) {
   const startsWithSlash = text.startsWith('/');
 
   if (!startsWithSlash) {
-    const natural = handleNaturalQuery(state, text);
+    const natural = handleNaturalQuery(state, text, { packageType });
     if (natural) return natural;
 
     // Sin barra "/": solo interpretamos directo si empieza por verbo explícito y trae cuenta válida
@@ -576,11 +632,15 @@ function handleBotCommand(state, rawText) {
     }
 
     if (firstNorm === 'vendi') {
+      const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+      if (!bizCheck.allowed) return { state, reply: `🔒 ${bizCheck.message}` };
       const res = parseCommandSalePaidNow(state, parts.slice(1));
       if (res) return res;
     }
 
     if (firstNorm === 'fie') {
+      const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+      if (!bizCheck.allowed) return { state, reply: `🔒 ${bizCheck.message}` };
       const res = parseCommandCreditSale(state, parts.slice(1));
       if (res) return res;
     }
@@ -618,17 +678,18 @@ function handleBotCommand(state, rawText) {
 
   if (cmd === '/start') {
     const bizName = (state.businessConfig && state.businessConfig.name) || 'Emprendimiento';
+    const allowed = getPackageAllowedModules(packageType);
+    const items = ['• Saldo disponible', '• Egresos del mes'];
+    if (allowed.creditsEnabled) items.push('• Obligaciones Cashea');
+    if (allowed.businessEnabled) items.push(`• Estado de ${bizName}`);
+    items.push('• Cuentas por cobrar');
     return {
       state,
       reply: [
-        '👋 *Billetera $ / Bs*',
+        packageType === 'business' ? '👋 *Negocio $ / Bs*' : '👋 *Billetera $ / Bs*',
         '',
         'Pregúntame directo:',
-        '• Saldo disponible',
-        '• Egresos del mes',
-        '• Obligaciones Cashea',
-        `• Estado de ${bizName}`,
-        '• Cuentas por cobrar',
+        ...items,
         '',
         'O escribe /ayuda para ver los formatos rápidos.'
       ].join('\n')
@@ -636,13 +697,13 @@ function handleBotCommand(state, rawText) {
   }
 
   if (cmd === '/ayuda' || cmd === '/help' || cmd === '/comandos') {
-    return handleNaturalQuery(state, 'ayuda');
+    return handleNaturalQuery(state, 'ayuda', { packageType });
   }
 
   if (cmd === '/saldo') {
     return {
       state,
-      reply: formatSummaryText(engine.getFinancialSummary(state), engine.getFinancialProjection(state))
+      reply: formatSummaryText(engine.getFinancialSummary(state), engine.getFinancialProjection(state), { packageType })
     };
   }
 
@@ -764,13 +825,21 @@ function handleBotCommand(state, rawText) {
     };
   }
 
+  if (cmd === '/stock' || cmd === '/inventario') {
+    return handleNaturalQuery(state, 'inventario', { packageType });
+  }
+
   if (cmd === '/vendi') {
+    const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+    if (!bizCheck.allowed) return { state, reply: `🔒 ${bizCheck.message}` };
     const res = parseCommandSalePaidNow(state, parts.slice(1));
     if (res) return res;
     return { state, reply: `Uso: /vendi 6$ bdv 3 helados (Cuentas: ${formatAccountsHint(state.accounts)})` };
   }
 
   if (cmd === '/fie') {
+    const bizCheck = checkPackageFeatureAccess(packageType, 'business');
+    if (!bizCheck.allowed) return { state, reply: `🔒 ${bizCheck.message}` };
     const res = parseCommandCreditSale(state, parts.slice(1));
     if (res) return res;
     return { state, reply: 'Uso: /fie 6$ NombreCliente producto [YYYY-MM-DD]' };

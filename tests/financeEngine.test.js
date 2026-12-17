@@ -917,4 +917,78 @@ test('Recordatorios, preferencias de alertas del bot, getDueAlerts y buildSmartA
   assert.strictEqual(state.reminders.length, 0);
 });
 
-console.log(`\nTodas las pruebas pasaron (${passed}/24).`);
+test('applyPackageConstraints restringe modulos sin alterar saldos ni transacciones', () => {
+  let state = engine.createDefaultLedger({ starterMode: false, bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 50 });
+
+  const personal = engine.applyPackageConstraints(state, { creditsEnabled: true, businessEnabled: false, planningEnabled: true });
+  assert.strictEqual(personal.modulesConfig.creditsEnabled, true);
+  assert.strictEqual(personal.modulesConfig.businessEnabled, false);
+  assert.strictEqual(personal.planningConfig.enabled, true);
+  assert.strictEqual(personal.accounts[0].balance, 50);
+
+  const business = engine.applyPackageConstraints(state, { creditsEnabled: false, businessEnabled: true, planningEnabled: false });
+  assert.strictEqual(business.modulesConfig.creditsEnabled, false);
+  assert.strictEqual(business.modulesConfig.businessEnabled, true);
+  assert.strictEqual(business.planningConfig.enabled, false);
+  assert.strictEqual(business.accounts[0].balance, 50);
+});
+
+test('Inventario corto universal: crear producto, comprar stock, venta parcial, reverso y margen', () => {
+  let state = engine.createDefaultLedger({ starterMode: true, bcvRate: 100 });
+  state = engine.setAccountInitialBalance(state, { accountId: 'efectivo_usd', balance: 50 });
+
+  state = engine.upsertBusinessProduct(state, {
+    name: 'Pote 1 KG',
+    kind: 'sale',
+    unit: 'potes',
+    costUsd: 2.5,
+    priceUsd: 5,
+    stock: 2,
+    minStock: 3
+  });
+  let summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.products.length, 1);
+  assert.strictEqual(summary.products[0].isLowStock, true);
+  assert.strictEqual(summary.products[0].marginPct, 100);
+
+  const prodId = summary.products[0].id;
+  // Comprar 10 potes pagando $30 en efectivo -> stock sube a 12, costo unitario pasa a $3.00, caja baja a $20
+  state = engine.recordChpaInvestment(state, {
+    accountId: 'efectivo_usd',
+    amount: 30,
+    inputCurrency: 'USD',
+    productId: prodId,
+    quantity: 10
+  });
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.accounts[0].balance, 20);
+  assert.strictEqual(summary.products[0].stock, 12);
+  assert.strictEqual(summary.products[0].costUsd, 3);
+  assert.strictEqual(summary.products[0].isLowStock, false);
+
+  // Venta con abono parcial de 4 potes (auto-monto $20): paga $12 ahora a efectivo, fía $8 a Elena
+  state = engine.recordBusinessSale(state, {
+    productId: prodId,
+    quantity: 4,
+    paidNow: 'partial',
+    paidAmount: 12,
+    accountId: 'efectivo_usd',
+    inputCurrency: 'USD',
+    personName: 'Elena'
+  });
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.accounts[0].balance, 32);
+  assert.strictEqual(summary.products[0].stock, 8);
+  assert.strictEqual(summary.receivablesUsd, 8);
+  assert.strictEqual(summary.openReceivables[0].kind, 'business_credit');
+
+  // Anular el ingreso del abono parcial restaura las 4 unidades en stock del producto
+  const saleTx = state.transactions.find(t => t.type === 'chpa_income');
+  state = engine.deleteTransaction(state, saleTx.id);
+  summary = engine.getFinancialSummary(state);
+  assert.strictEqual(summary.accounts[0].balance, 20);
+  assert.strictEqual(summary.products[0].stock, 12);
+});
+
+console.log(`\nTodas las pruebas pasaron (${passed}/26).`);

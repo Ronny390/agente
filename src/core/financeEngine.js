@@ -186,6 +186,7 @@ function createDefaultLedger(options = {}) {
       totalRecoveredUsd: 0,
       netProfitUsd: 0
     },
+    products: [],
     casheaDebts: [],
     plannedExpenses: [],
     fixedExpenses: [],
@@ -269,6 +270,23 @@ function normalizeLedger(state) {
       minFeeBs: Number.isFinite(minBs) && minBs >= 0 ? round2(minBs) : DEFAULT_PAGO_MOVIL_CONFIG.minFeeBs,
       sameBankFree: Boolean(next.pagoMovilConfig.sameBankFree)
     };
+  }
+  if (!Array.isArray(next.products)) {
+    next.products = [];
+  } else {
+    next.products = next.products
+      .filter(p => p && typeof p === 'object' && String(p.name || '').trim())
+      .map(p => ({
+        id: String(p.id || createId('prod')),
+        name: String(p.name).trim().slice(0, 50),
+        kind: p.kind === 'supply' ? 'supply' : 'sale',
+        unit: String(p.unit || 'unid').trim().slice(0, 16) || 'unid',
+        costUsd: round2(Math.max(0, Number(p.costUsd) || 0)),
+        priceUsd: round2(Math.max(0, Number(p.priceUsd) || 0)),
+        stock: round2(Math.max(0, Number(p.stock) || 0)),
+        minStock: round2(Math.max(0, Number(p.minStock) || 0)),
+        createdAt: p.createdAt || todayISO()
+      }));
   }
   return next;
 }
@@ -623,6 +641,20 @@ function setModulesConfig(state, { creditsEnabled, creditLabel, businessEnabled 
   return next;
 }
 
+function applyPackageConstraints(state, allowedModules = {}) {
+  const next = normalizeLedger(state);
+  if (allowedModules.creditsEnabled === false) {
+    next.modulesConfig.creditsEnabled = false;
+  }
+  if (allowedModules.businessEnabled === false) {
+    next.modulesConfig.businessEnabled = false;
+  }
+  if (allowedModules.planningEnabled === false) {
+    next.planningConfig.enabled = false;
+  }
+  return next;
+}
+
 function setPagoMovilConfig(state, { ratePct, minFeeBs, sameBankFree } = {}) {
   const next = normalizeLedger(state);
   if (ratePct !== undefined && ratePct !== null && String(ratePct).trim() !== '') {
@@ -811,6 +843,7 @@ function recordIncome(state, payload) {
     payScheduleId = null,
     isChpaReturn = false,
     stockUnitsSold = 0,
+    productMeta = null,
     rateType = 'bcv',
     date
   } = payload;
@@ -872,7 +905,8 @@ function recordIncome(state, payload) {
       houseReservedAdded,
       chpaCapitalRecoveredUsd,
       chpaProfitUsd,
-      stockUnitsSold: unitsSold
+      stockUnitsSold: unitsSold,
+      ...(productMeta && typeof productMeta === 'object' ? productMeta : {})
     },
     createdAt: new Date().toISOString()
   });
@@ -1443,15 +1477,114 @@ function addPlannedExpense(state, { description, estimatedUsd, category = 'Moto 
 }
 
 /**
- * Registra capital que sale de tu sueldo/cuentas para insumos de Chpa (ej. saco de jojoto $25).
+ * Crea o actualiza un producto o insumo del inventario corto del negocio.
  */
-function recordChpaInvestment(state, { accountId, amount, inputCurrency, description, stockUnitsAdded = 0, rateType = 'bcv', date }) {
+function upsertBusinessProduct(state, {
+  id = null,
+  name,
+  kind = 'sale',
+  unit = 'unid',
+  costUsd = 0,
+  priceUsd = 0,
+  stock = 0,
+  minStock = 2
+} = {}) {
+  const cleanName = String(name || '').trim().slice(0, 50);
+  if (!cleanName) {
+    const err = new Error('Debes indicar el nombre del producto o insumo.');
+    err.code = 'MISSING_NAME';
+    throw err;
+  }
+  const parsedCost = costUsd === '' || costUsd == null ? 0 : parseMoney(costUsd);
+  const parsedPrice = priceUsd === '' || priceUsd == null ? 0 : parseMoney(priceUsd);
+  const parsedStock = stock === '' || stock == null ? 0 : parseMoney(stock);
+  const parsedMin = minStock === '' || minStock == null ? 0 : parseMoney(minStock);
+  if (!Number.isFinite(parsedCost) || parsedCost < 0 || !Number.isFinite(parsedPrice) || parsedPrice < 0 ||
+      !Number.isFinite(parsedStock) || parsedStock < 0 || !Number.isFinite(parsedMin) || parsedMin < 0) {
+    const err = new Error('Costo, precio y cantidades del producto no pueden ser negativos.');
+    err.code = 'INVALID_AMOUNT';
+    throw err;
+  }
+
+  const next = normalizeLedger(state);
+  const cleanUnit = String(unit || next.businessConfig.unitLabel || 'unid').trim().slice(0, 16) || 'unid';
+  const normKind = kind === 'supply' ? 'supply' : 'sale';
+  const dup = next.products.find(p => p.name.toLowerCase() === cleanName.toLowerCase() && p.id !== id);
+  if (dup) {
+    const err = new Error(`Ya existe un artículo llamado "${dup.name}" en tu inventario.`);
+    err.code = 'DUPLICATE_PRODUCT';
+    throw err;
+  }
+
+  const existing = id ? next.products.find(p => p.id === id) : null;
+  if (existing) {
+    existing.name = cleanName;
+    existing.kind = normKind;
+    existing.unit = cleanUnit;
+    existing.costUsd = round2(parsedCost);
+    existing.priceUsd = round2(parsedPrice);
+    existing.stock = round2(parsedStock);
+    existing.minStock = round2(parsedMin);
+  } else {
+    next.products.push({
+      id: createId('prod'),
+      name: cleanName,
+      kind: normKind,
+      unit: cleanUnit,
+      costUsd: round2(parsedCost),
+      priceUsd: round2(parsedPrice),
+      stock: round2(parsedStock),
+      minStock: round2(parsedMin),
+      createdAt: todayISO()
+    });
+  }
+  return next;
+}
+
+function deleteBusinessProduct(state, { productId } = {}) {
+  const next = normalizeLedger(state);
+  const idx = next.products.findIndex(p => p.id === productId);
+  if (idx === -1) {
+    const err = new Error('Producto no encontrado en el inventario.');
+    err.code = 'PRODUCT_NOT_FOUND';
+    throw err;
+  }
+  next.products.splice(idx, 1);
+  return next;
+}
+
+/**
+ * Registra capital que sale de tu cuenta para mercancía o insumos del negocio.
+ */
+function recordChpaInvestment(state, {
+  accountId,
+  amount,
+  inputCurrency,
+  description,
+  stockUnitsAdded = 0,
+  productId = null,
+  quantity = 0,
+  updateUnitCost = true,
+  rateType = 'bcv',
+  date
+}) {
   const next = normalizeLedger(state);
   const account = findAccount(next, accountId);
   const businessName = next.businessConfig.name;
+  const prod = productId ? next.products.find(p => p.id === productId) : null;
+  if (productId && !prod) {
+    const err = new Error('El producto seleccionado no existe en tu inventario.');
+    err.code = 'PRODUCT_NOT_FOUND';
+    throw err;
+  }
+
+  const rawQty = Number(quantity) > 0 ? Number(quantity) : (Number(stockUnitsAdded) > 0 ? Number(stockUnitsAdded) : 0);
+  const addedQty = prod ? round2(rawQty) : (rawQty > 0 ? parseInt(rawQty, 10) : 0);
   const finalDesc = description && String(description).trim()
     ? String(description).trim()
-    : `Compra de insumo (${businessName})`;
+    : (prod
+        ? `Compra de ${addedQty > 0 ? `${addedQty} ${prod.unit} ` : ''}${prod.name}`
+        : `Compra de insumo (${businessName})`);
   const effectiveCurrency = inputCurrency || account.currency;
   const conv = resolveCurrencyConversion({
     amount,
@@ -1464,11 +1597,20 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
 
   debitAccount(account, conv.amountAccount);
 
-  const addedUnits = Number(stockUnitsAdded) > 0 ? parseInt(stockUnitsAdded, 10) : 0;
   next.chpa.capitalInvestedPendingUsd = round2(next.chpa.capitalInvestedPendingUsd + conv.amountUsd);
   next.chpa.totalInvestedUsd = round2(next.chpa.totalInvestedUsd + conv.amountUsd);
-  if (addedUnits > 0) {
-    next.chpa.stockUnits += addedUnits;
+  let unitCostUsd = 0;
+  if (addedQty > 0) {
+    next.chpa.stockUnits = round2(next.chpa.stockUnits + addedQty);
+    unitCostUsd = round2(conv.amountUsd / addedQty);
+  }
+  if (prod) {
+    if (addedQty > 0) {
+      prod.stock = round2(prod.stock + addedQty);
+      if (updateUnitCost !== false && unitCostUsd > 0) {
+        prod.costUsd = unitCostUsd;
+      }
+    }
   }
 
   next.transactions.unshift({
@@ -1485,7 +1627,10 @@ function recordChpaInvestment(state, { accountId, amount, inputCurrency, descrip
     ...buildTxRateSnapshot(conv),
     category: `Capital ${businessName}`,
     description: finalDesc,
-    meta: { stockUnitsAdded: addedUnits },
+    meta: {
+      stockUnitsAdded: addedQty,
+      ...(prod ? { productId: prod.id, productName: prod.name, unitCostUsd } : {})
+    },
     createdAt: new Date().toISOString()
   });
 
@@ -1533,7 +1678,7 @@ function resolveUnbankedAmount(state, amount, inputCurrency) {
 }
 
 /**
- * Registra una venta del negocio (contado o fiado / paga después).
+ * Registra una venta del negocio (contado, abono parcial o fiado / paga después).
  */
 function recordBusinessSale(state, {
   accountId = null,
@@ -1541,37 +1686,125 @@ function recordBusinessSale(state, {
   inputCurrency = 'USD',
   description = 'Venta',
   stockUnitsSold = 0,
+  productId = null,
+  quantity = 0,
   paidNow = true,
+  paidAmount = 0,
   personName = '',
   dueDate = null,
   note = '',
   rateType = 'bcv',
   date
 } = {}) {
-  if (paidNow !== false) {
-    return recordIncome(state, {
+  let next = normalizeLedger(state);
+  const prod = productId ? next.products.find(p => p.id === productId) : null;
+  if (productId && !prod) {
+    const err = new Error('El producto seleccionado no existe en tu inventario.');
+    err.code = 'PRODUCT_NOT_FOUND';
+    throw err;
+  }
+
+  const rawQty = Number(quantity) > 0 ? Number(quantity) : (Number(stockUnitsSold) > 0 ? Number(stockUnitsSold) : (prod ? 1 : 0));
+  const soldQty = prod ? round2(rawQty) : (rawQty > 0 ? parseInt(rawQty, 10) : 0);
+  const cur = inputCurrency === 'Bs' ? 'Bs' : 'USD';
+
+  let effectiveAmount = amount;
+  if ((effectiveAmount === undefined || effectiveAmount === null || effectiveAmount === '' || Number(effectiveAmount) === 0) && prod && prod.priceUsd > 0) {
+    if (cur === 'Bs') {
+      const rate = assertValidRate(next.bcvRate);
+      effectiveAmount = round2(prod.priceUsd * soldQty * rate);
+    } else {
+      effectiveAmount = round2(prod.priceUsd * soldQty);
+    }
+  }
+
+  const cleanTotal = assertPositiveAmount(effectiveAmount, 'monto de venta');
+  const rawPaid = paidAmount === '' || paidAmount == null ? 0 : parseMoney(paidAmount);
+  const hasPartial = paidNow === 'partial' || (paidNow !== false && Number.isFinite(rawPaid) && rawPaid > 0 && rawPaid < cleanTotal);
+  const cleanPaid = hasPartial ? assertPositiveAmount(rawPaid, 'abono inicial') : 0;
+  if (hasPartial && cleanPaid >= cleanTotal) {
+    paidNow = true;
+  }
+
+  const finalDesc = (description && String(description).trim() && String(description).trim() !== 'Venta')
+    ? String(description).trim()
+    : (prod ? `${soldQty} ${prod.unit} ${prod.name}` : 'Venta de negocio');
+
+  let productMeta = null;
+  if (prod) {
+    prod.stock = Math.max(0, round2(prod.stock - soldQty));
+    const totalSaleUsd = cur === 'Bs' && next.bcvRate > 0 ? round2(cleanTotal / next.bcvRate) : cleanTotal;
+    const cogsUsd = round2(prod.costUsd * soldQty);
+    productMeta = {
+      productId: prod.id,
+      productName: prod.name,
+      quantitySold: soldQty,
+      unitCostUsd: prod.costUsd,
+      cogsUsd,
+      estimatedMarginUsd: round2(totalSaleUsd - cogsUsd)
+    };
+  }
+
+  if (hasPartial) {
+    const cleanClient = String(personName || '').trim();
+    if (!cleanClient) {
+      const err = new Error('Para un abono parcial debes indicar el nombre del cliente que queda debiendo el resto.');
+      err.code = 'MISSING_PERSON';
+      throw err;
+    }
+    const remainingAmt = round2(cleanTotal - cleanPaid);
+    next = recordIncome(next, {
       accountId,
-      amount,
-      inputCurrency,
-      description: String(description || '').trim() || 'Venta de negocio',
+      amount: cleanPaid,
+      inputCurrency: cur,
+      description: `${finalDesc} (Abono ${cleanClient})`,
       isChpaReturn: true,
-      stockUnitsSold,
+      stockUnitsSold: soldQty,
+      productMeta,
+      rateType,
+      date
+    });
+    return recordLoan(next, {
+      direction: 'receivable',
+      kind: 'business_credit',
+      personName: cleanClient,
+      accountId: null,
+      amount: remainingAmt,
+      inputCurrency: cur,
+      note: String(note || `${finalDesc} · Resto de venta`).trim(),
+      dueDate,
+      stockUnitsSold: 0,
       rateType,
       date
     });
   }
+
+  if (paidNow !== false) {
+    return recordIncome(next, {
+      accountId,
+      amount: cleanTotal,
+      inputCurrency: cur,
+      description: finalDesc,
+      isChpaReturn: true,
+      stockUnitsSold: soldQty,
+      productMeta,
+      rateType,
+      date
+    });
+  }
+
   const cleanClient = String(personName || '').trim() || 'Cliente fiado';
-  const cleanNote = String(note || description || '').trim();
-  return recordLoan(state, {
+  const cleanNote = String(note || finalDesc || '').trim();
+  return recordLoan(next, {
     direction: 'receivable',
     kind: 'business_credit',
     personName: cleanClient,
     accountId: null,
-    amount,
-    inputCurrency,
+    amount: cleanTotal,
+    inputCurrency: cur,
     note: cleanNote,
     dueDate,
-    stockUnitsSold,
+    stockUnitsSold: soldQty,
     rateType,
     date
   });
@@ -2228,6 +2461,21 @@ function getFinancialSummary(state, referenceDate = null) {
   const pendingReminders = (state.reminders || []).filter(r => r.status === 'pending')
     .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
   const dueAlerts = getDueAlerts(state, refDate);
+  const products = (normalized.products || []).map(p => ({
+    ...p,
+    costBs: rate > 0 ? round2(p.costUsd * rate) : 0,
+    priceBs: rate > 0 ? round2(p.priceUsd * rate) : 0,
+    marginUsd: p.kind === 'sale' && p.priceUsd > 0 ? round2(p.priceUsd - p.costUsd) : 0,
+    marginPct: p.kind === 'sale' && p.costUsd > 0 && p.priceUsd > 0
+      ? round2(((p.priceUsd - p.costUsd) / p.costUsd) * 100)
+      : 0,
+    isLowStock: p.stock <= p.minStock,
+    stockValueCostUsd: round2(p.stock * p.costUsd),
+    stockValueSaleUsd: p.kind === 'sale' ? round2(p.stock * p.priceUsd) : 0
+  }));
+  const inventoryCostUsd = round2(products.reduce((s, p) => s + p.stockValueCostUsd, 0));
+  const inventoryRetailUsd = round2(products.reduce((s, p) => s + p.stockValueSaleUsd, 0));
+  const lowStockCount = products.filter(p => p.isLowStock).length;
 
   return {
     bcvRate: rate,
@@ -2269,7 +2517,17 @@ function getFinancialSummary(state, referenceDate = null) {
     modulesConfig: cloneState(state.modulesConfig),
     pagoMovilConfig: cloneState(state.pagoMovilConfig),
     businessConfig: cloneState(state.businessConfig),
-    chpa: cloneState(state.chpa)
+    products,
+    inventoryCostUsd,
+    inventoryRetailUsd,
+    lowStockCount,
+    chpa: {
+      ...cloneState(state.chpa),
+      inventoryCostUsd,
+      inventoryRetailUsd,
+      totalProductsCount: products.length,
+      lowStockCount
+    }
   };
 }
 
@@ -2530,7 +2788,11 @@ function deleteTransaction(state, transactionId) {
       next.chpa.netProfitUsd = round2(next.chpa.netProfitUsd - prof);
       const sold = Number(tx.meta.stockUnitsSold) || 0;
       if (sold > 0) {
-        next.chpa.stockUnits += sold;
+        next.chpa.stockUnits = round2(next.chpa.stockUnits + sold);
+      }
+      if (tx.meta.productId && Number(tx.meta.quantitySold) > 0) {
+        const prod = next.products.find(p => p.id === tx.meta.productId);
+        if (prod) prod.stock = round2(prod.stock + Number(tx.meta.quantitySold));
       }
     }
   }
@@ -2540,7 +2802,11 @@ function deleteTransaction(state, transactionId) {
     next.chpa.totalInvestedUsd = round2(Math.max(0, next.chpa.totalInvestedUsd - tx.amountUsd));
     const units = tx.meta && Number(tx.meta.stockUnitsAdded) > 0 ? tx.meta.stockUnitsAdded : 0;
     if (units > 0) {
-      next.chpa.stockUnits = Math.max(0, next.chpa.stockUnits - units);
+      next.chpa.stockUnits = Math.max(0, round2(next.chpa.stockUnits - units));
+    }
+    if (tx.meta && tx.meta.productId && units > 0) {
+      const prod = next.products.find(p => p.id === tx.meta.productId);
+      if (prod) prod.stock = Math.max(0, round2(prod.stock - units));
     }
   }
 
@@ -2713,6 +2979,7 @@ module.exports = {
   addPayScheduleItem,
   removePayScheduleItem,
   setModulesConfig,
+  applyPackageConstraints,
   setPagoMovilConfig,
   calculatePagoMovilFee,
   setAccountInitialBalance,
@@ -2730,6 +2997,8 @@ module.exports = {
   payFixedExpense,
   removeFixedExpense,
   recordChpaInvestment,
+  upsertBusinessProduct,
+  deleteBusinessProduct,
   recordBusinessSale,
   recordLoan,
   recordLoanRepayment,

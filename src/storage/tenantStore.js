@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const engine = require('../core/financeEngine');
-const { normalizeTier, isLicenseActive, todayCaracasISO } = require('../core/saasRules');
+const { normalizeTier, normalizePackageType, getPackageInfo, isLicenseActive, todayCaracasISO } = require('../core/saasRules');
 const {
   hashPassword,
   verifyPassword,
@@ -155,6 +155,8 @@ function lookupDocId(kind, normalizedValue) {
 function sanitizeUser(user) {
   if (!user) return null;
   const license = isLicenseActive(user);
+  const packageType = normalizePackageType(user.packageType, 'full');
+  const pkgInfo = getPackageInfo(packageType);
   return {
     id: user.id,
     name: user.name,
@@ -162,6 +164,8 @@ function sanitizeUser(user) {
     phone: user.phone || '',
     role: user.role || 'user',
     planTier: normalizeTier(user.planTier),
+    packageType,
+    packageLabel: pkgInfo.label,
     planStatus: user.planStatus || 'trial',
     expiresAt: user.expiresAt || null,
     license,
@@ -228,6 +232,10 @@ async function createUser(input = {}, opts = {}) {
   const days = Number(input.activeDays) > 0 ? Number(input.activeDays) : (Number(input.trialDays) || 7);
   const expiresAt = new Date(now.getTime() + days * 86400000).toISOString();
 
+  const packageType = normalizePackageType(input.packageType, 'full');
+  const pkgInfo = getPackageInfo(packageType);
+  const starterMode = input.starterMode !== false;
+
   const user = {
     id: userId,
     name: name.slice(0, 50),
@@ -236,6 +244,7 @@ async function createUser(input = {}, opts = {}) {
     pinHash,
     role: input.role === 'admin' ? 'admin' : 'user',
     planTier: normalizeTier(input.planTier || 'basic'),
+    packageType,
     planStatus: input.planStatus || (Number(input.activeDays) > 0 ? 'active' : 'trial'),
     expiresAt,
     linkCode,
@@ -249,9 +258,12 @@ async function createUser(input = {}, opts = {}) {
   };
 
   const starterState = engine.createDefaultLedger({
-    starterMode: input.starterMode !== false,
+    starterMode,
     bcvRate: Number(input.bcvRate) || 0,
-    parallelRate: Number(input.parallelRate) || 0
+    parallelRate: Number(input.parallelRate) || 0,
+    creditsEnabled: pkgInfo.defaultModules.creditsEnabled,
+    businessEnabled: pkgInfo.defaultModules.businessEnabled,
+    planningEnabled: pkgInfo.allowedModules.planningEnabled ? !starterMode : false
   });
 
   await store.setDoc(COLLECTIONS.users, userId, user);
@@ -534,6 +546,7 @@ async function createPaymentRequest(input = {}, opts = {}) {
     userPhone: user.phone || '',
     userEmail: user.email || '',
     requestedTier: normalizeTier(input.requestedTier || 'basic'),
+    requestedPackage: normalizePackageType(input.requestedPackage, normalizePackageType(user.packageType, 'full')),
     billingCycle,
     requestedDays: Number(input.requestedDays) || defaultDays,
     amountUsd: Number(input.amountUsd) || 7,
@@ -613,6 +626,7 @@ async function createAccessRequest(input = {}, opts = {}) {
     email,
     pinHash,
     requestedTier: normalizeTier(input.requestedTier || 'basic'),
+    requestedPackage: normalizePackageType(input.requestedPackage, 'personal'),
     requestedCycle,
     paymentMethod: String(input.paymentMethod || '').trim().slice(0, 40),
     reference: String(input.reference || '').trim().slice(0, 60),
@@ -654,7 +668,7 @@ async function findLatestAccessRequestByIdentifier(identifier, opts = {}) {
   ) || null;
 }
 
-async function approveAccessRequest(requestId, { days, planTier, adminNote = '' } = {}, opts = {}) {
+async function approveAccessRequest(requestId, { days, planTier, packageType, adminNote = '' } = {}, opts = {}) {
   const store = createStoreAdapter(opts);
   const reqDoc = await store.getDoc(COLLECTIONS.accessRequests, requestId);
   if (!reqDoc) {
@@ -669,6 +683,7 @@ async function approveAccessRequest(requestId, { days, planTier, adminNote = '' 
   }
   const resolvedDays = Math.max(1, Math.round(Number(days) || (reqDoc.requestedCycle === 'annual' ? 365 : (reqDoc.requestedCycle === 'monthly' ? 30 : 7))));
   const tier = normalizeTier(planTier || reqDoc.requestedTier || 'basic');
+  const pkgType = normalizePackageType(packageType || reqDoc.requestedPackage, 'full');
   const isTrial = resolvedDays <= 7 && reqDoc.requestedCycle === 'trial_7d';
 
   const user = await createUser({
@@ -677,6 +692,7 @@ async function approveAccessRequest(requestId, { days, planTier, adminNote = '' 
     phone: reqDoc.phone,
     pinHash: reqDoc.pinHash,
     planTier: tier,
+    packageType: pkgType,
     planStatus: isTrial ? 'trial' : 'active',
     activeDays: isTrial ? 0 : resolvedDays,
     trialDays: isTrial ? resolvedDays : 7,
@@ -785,6 +801,11 @@ async function adminUpdateUser(userId, patch = {}, opts = {}) {
   if (patch.planTier !== undefined) {
     user.planTier = normalizeTier(patch.planTier);
   }
+  let syncLedgerModulesForPackage = null;
+  if (patch.packageType !== undefined) {
+    user.packageType = normalizePackageType(patch.packageType, normalizePackageType(user.packageType, 'full'));
+    syncLedgerModulesForPackage = user.packageType;
+  }
   if (patch.planStatus !== undefined) {
     const allowed = ['trial', 'active', 'pending_payment', 'suspended', 'expired'];
     const st = String(patch.planStatus).toLowerCase();
@@ -820,6 +841,21 @@ async function adminUpdateUser(userId, patch = {}, opts = {}) {
   }
   user.updatedAt = new Date().toISOString();
   await store.setDoc(COLLECTIONS.users, user.id, user);
+  if (syncLedgerModulesForPackage) {
+    try {
+      const ledgerState = await loadUserLedger(user.id, opts);
+      const pkgInfo = getPackageInfo(syncLedgerModulesForPackage);
+      const allowed = pkgInfo.allowedModules;
+      let nextLedger = engine.setModulesConfig(ledgerState, {
+        creditsEnabled: allowed.creditsEnabled ? (syncLedgerModulesForPackage === 'personal' ? true : ledgerState.modulesConfig && ledgerState.modulesConfig.creditsEnabled !== false) : false,
+        businessEnabled: allowed.businessEnabled ? (syncLedgerModulesForPackage === 'business' ? true : ledgerState.modulesConfig && ledgerState.modulesConfig.businessEnabled !== false) : false
+      });
+      if (!allowed.planningEnabled) {
+        nextLedger = engine.setPlanningConfig(nextLedger, { enabled: false });
+      }
+      await saveUserLedger(user.id, nextLedger, opts);
+    } catch (_) {}
+  }
   return sanitizeUser(user);
 }
 
@@ -838,6 +874,7 @@ async function approvePaymentRequest(requestId, { adminNote = '', days = 365 } =
   }
   const updatedUser = await adminUpdateUser(reqDoc.userId, {
     planTier: reqDoc.requestedTier || 'basic',
+    ...(reqDoc.requestedPackage ? { packageType: reqDoc.requestedPackage } : {}),
     planStatus: 'active',
     addDays: Number(days) || 365
   }, opts);

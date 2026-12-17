@@ -241,13 +241,49 @@ function openAppView(viewName, navBtn = null) {
 function openOperateSubtab(subName) {
   openAppView('operate');
   const mapBtn = {
-    expense: document.querySelector('#view-operate .tab-btn[onclick*="expense"]'),
-    income: document.querySelector('#view-operate .tab-btn[onclick*="income"]'),
+    expense: document.getElementById('tabBtnExpense') || document.querySelector('#view-operate .tab-btn[onclick*="expense"]'),
+    income: document.getElementById('tabBtnIncome') || document.querySelector('#view-operate .tab-btn[onclick*="income"]'),
     transfer: document.getElementById('tabBtnTransfer'),
-    cashea: document.getElementById('tabBtnCredits')
+    cashea: document.getElementById('tabBtnCredits'),
+    chpa: document.getElementById('tabBtnBusiness'),
+    loans: document.getElementById('tabBtnLoans')
   };
   showTab(subName, mapBtn[subName]);
   if (subName === 'transfer') updateTransferPreview();
+}
+
+function openBusinessQuickAction(mode = 'sale_now', productId = '') {
+  openOperateSubtab('chpa');
+  const sub = mode === 'invest' ? 'invest' : (mode === 'inventory' ? 'inventory' : 'sale');
+  setChpaSubView(sub);
+  if (sub === 'inventory') {
+    document.querySelectorAll('#mobileBottomNav .mbn-item').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-view') === 'inventory');
+    });
+    document.querySelectorAll('.side-drawer .nav-item').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-view') === 'inventory');
+    });
+    const titleEl = document.getElementById('activeViewTitle');
+    if (titleEl) titleEl.textContent = 'Inventario y Stock';
+  }
+  if (mode !== 'inventory') {
+    const modeEl = document.getElementById('chpaMode');
+    if (modeEl) modeEl.value = mode;
+    if (productId) {
+      const prodEl = document.getElementById('chpaProductSelect');
+      if (prodEl) prodEl.value = productId;
+    }
+    toggleChpaMode();
+    onChpaProductChange();
+  }
+}
+
+function openPrimaryRegister() {
+  if (getActivePackageType() === 'business') {
+    openBusinessQuickAction('sale_now');
+    return;
+  }
+  openQuickExpense();
 }
 
 function openQuickExpense() {
@@ -441,9 +477,215 @@ const saasState = {
   user: null,
   isAdmin: false,
   plans: {},
+  packages: {},
   botUsername: '',
   billingInfo: {}
 };
+
+function getPackageCatalogSafe() {
+  return (saasState && saasState.packages && Object.keys(saasState.packages).length > 0)
+    ? saasState.packages
+    : {
+        personal: {
+          packageType: 'personal',
+          label: 'Pack Personal',
+          shortLabel: 'Personal',
+          allowedModules: { creditsEnabled: true, businessEnabled: false, planningEnabled: true, goalsEnabled: true, fixedEnabled: true },
+          pricing: { basic: { monthlyUsd: 1, annualUsd: 7 }, pro_byok: { monthlyUsd: 2, annualUsd: 12 }, pro_managed: { monthlyUsd: 3, annualUsd: 20 } }
+        },
+        business: {
+          packageType: 'business',
+          label: 'Pack Negocio',
+          shortLabel: 'Negocio',
+          allowedModules: { creditsEnabled: false, businessEnabled: true, planningEnabled: false, goalsEnabled: false, fixedEnabled: false },
+          pricing: { basic: { monthlyUsd: 2, annualUsd: 12 }, pro_byok: { monthlyUsd: 3, annualUsd: 18 }, pro_managed: { monthlyUsd: 4, annualUsd: 26 } }
+        },
+        full: {
+          packageType: 'full',
+          label: 'Suite Completa',
+          shortLabel: 'Completa',
+          allowedModules: { creditsEnabled: true, businessEnabled: true, planningEnabled: true, goalsEnabled: true, fixedEnabled: true },
+          pricing: { basic: { monthlyUsd: 3, annualUsd: 18 }, pro_byok: { monthlyUsd: 4, annualUsd: 24 }, pro_managed: { monthlyUsd: 5, annualUsd: 32 } }
+        }
+      };
+}
+
+function getActivePackageType() {
+  if (!saasState.saasMode) return 'full';
+  return (saasState.user && saasState.user.packageType)
+    || (currentData && currentData.packageType)
+    || 'full';
+}
+
+function getPackageInfoClient(pkg) {
+  const cat = getPackageCatalogSafe();
+  return cat[pkg] || cat.full;
+}
+
+function formatPackageLabel(pkg) {
+  return getPackageInfoClient(pkg || 'full').label;
+}
+
+function formatPackageShortLabel(pkg) {
+  return getPackageInfoClient(pkg || 'full').shortLabel || formatPackageLabel(pkg);
+}
+
+function getPackagePriceUsd(tier, pkg, cycle) {
+  const cat = getPackageCatalogSafe();
+  const pkgRow = cat[pkg] || cat.personal || cat.full;
+  const pricing = (pkgRow && pkgRow.pricing) || {};
+  const row = pricing[tier] || pricing.basic || { monthlyUsd: 1, annualUsd: 7 };
+  return cycle === 'annual' ? Number(row.annualUsd || 7) : Number(row.monthlyUsd || 1);
+}
+
+function applyPackageUiVisibility(data) {
+  const pkg = getActivePackageType();
+  const pkgInfo = getPackageInfoClient(pkg);
+  const allowed = (pkgInfo && pkgInfo.allowedModules) || {
+    creditsEnabled: true, businessEnabled: true, planningEnabled: true, goalsEnabled: true, fixedEnabled: true
+  };
+  const modules = (data && data.summary && data.summary.modulesConfig) || {};
+  const creditsVisible = allowed.creditsEnabled && modules.creditsEnabled !== false;
+  const bizVisible = allowed.businessEnabled && modules.businessEnabled !== false;
+
+  const setDisp = (id, show, disp = 'block') => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = show ? disp : 'none';
+  };
+
+  const heroBadge = document.getElementById('heroPackageBadge');
+  if (heroBadge) {
+    heroBadge.textContent = saasState.saasMode
+      ? (pkg === 'business' ? 'Negocio $ / Bs' : (pkg === 'personal' ? 'Billetera Personal' : 'Suite Completa'))
+      : 'Billetera $ / Bs';
+  }
+  const heroLabel = document.getElementById('heroBalanceLabel');
+  if (heroLabel) heroLabel.textContent = pkg === 'business' ? 'Caja disponible' : 'Saldo disponible';
+
+  setDisp('kpiCasheaCard', creditsVisible, 'block');
+  setDisp('kpiCommittedCard', allowed.goalsEnabled || allowed.planningEnabled, 'block');
+  setDisp('kpiBizCard', true, 'block');
+  setDisp('heroBtnSell', bizVisible, 'inline-flex');
+  setDisp('heroBtnInv', bizVisible, 'inline-flex');
+  const heroExpBtn = document.getElementById('heroBtnExpense');
+  const heroSellBtn = document.getElementById('heroBtnSell');
+  if (heroExpBtn && heroSellBtn) {
+    const isBizPrimary = pkg === 'business' && bizVisible;
+    heroExpBtn.classList.toggle('hero-btn-primary', !isBizPrimary);
+    heroSellBtn.classList.toggle('hero-btn-primary', isBizPrimary);
+  }
+  setDisp('quickBtnCharts', allowed.goalsEnabled || pkg !== 'business', 'block');
+  setDisp('quickBtnCredits', creditsVisible, 'block');
+  setDisp('quickBtnBusiness', bizVisible, 'block');
+  setDisp('quickBtnBuyStock', bizVisible, 'block');
+  setDisp('quickBtnInventory', bizVisible, 'block');
+
+  const isBizPack = pkg === 'business';
+  const lowCount = Number((data && data.summary && data.summary.lowStockCount) || 0);
+  setDisp('navInventoryBtn', bizVisible, 'flex');
+  setDisp('mbnInventoryBtn', isBizPack && bizVisible, 'flex');
+  setDisp('mbnAccountsBtn', !(isBizPack && bizVisible), 'flex');
+
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+  setText('navOperateLabel', isBizPack ? 'Vender / Registrar' : 'Movimientos rápidos');
+  setText('navChartsLabel', isBizPack ? 'Reportes y Gráficos' : 'Gráficos y Metas');
+  setText('navTablesLabel', isBizPack ? 'Historial y Fiados' : 'Historial y Cuotas');
+  setText('navInventoryLabel', lowCount > 0 ? `Inventario (${lowCount} alerta${lowCount === 1 ? '' : 's'})` : 'Inventario y Stock');
+  setText('mbnInventoryLabel', 'Inventario');
+  setText('mbnRegisterLabel', isBizPack ? 'Vender' : 'Registrar');
+  setText('mbnTablesLabel', isBizPack ? 'Fiados' : 'Historial');
+  setText('quickBtnTables', isBizPack ? 'Historial y Fiados' : 'Movimientos y Cuotas');
+  setText('quickBtnCharts', isBizPack ? 'Reportes y Gráficos' : 'Gráficos y Metas');
+  setText('projSectionTitle', isBizPack ? 'Resumen Comercial del Período' : 'Proyección del Período, Compromisos Fijos y Metas');
+  VIEW_TITLES.charts = isBizPack ? 'Reportes y Gráficos' : 'Gráficos y Metas';
+  VIEW_TITLES.tables = isBizPack ? 'Historial y Fiados' : 'Historial y Cuotas';
+  VIEW_TITLES.operate = isBizPack ? 'Vender / Caja del Negocio' : 'Movimientos rápidos';
+
+  const priTabs = document.getElementById('operatePrimaryTabs');
+  const secTabs = document.getElementById('operateSecondaryTabs');
+  const moreBtn = document.getElementById('btnToggleMoreOperate');
+  const bizBtn = document.getElementById('tabBtnBusiness');
+  const loanBtn = document.getElementById('tabBtnLoans');
+  const expBtn = document.getElementById('tabBtnExpense');
+  if (priTabs && secTabs && bizBtn && loanBtn) {
+    priTabs.classList.toggle('has-more', pkg === 'business' && bizVisible);
+    if (pkg === 'business' && bizVisible) {
+      if (bizBtn.parentElement !== priTabs) priTabs.insertBefore(bizBtn, priTabs.firstChild);
+      if (loanBtn.parentElement !== priTabs) priTabs.appendChild(loanBtn);
+      if (moreBtn) moreBtn.style.display = 'none';
+      secTabs.style.display = 'none';
+    } else {
+      const plannedBtn = document.getElementById('tabBtnPlanned');
+      const goalsBtn = document.getElementById('tabBtnGoals');
+      if (bizBtn.parentElement !== secTabs) secTabs.insertBefore(bizBtn, goalsBtn || null);
+      if (loanBtn.parentElement !== secTabs) secTabs.insertBefore(loanBtn, goalsBtn || null);
+      if (plannedBtn && bizBtn.previousElementSibling !== plannedBtn && secTabs.contains(plannedBtn)) {
+        secTabs.insertBefore(bizBtn, plannedBtn.nextSibling);
+        secTabs.insertBefore(loanBtn, bizBtn.nextSibling);
+      }
+      if (moreBtn) moreBtn.style.display = 'inline-flex';
+    }
+    if (pkg === 'business' && expBtn && expBtn.classList.contains('active') && bizVisible && !window._chpaTabInitialized) {
+      window._chpaTabInitialized = true;
+      showTab('chpa', bizBtn);
+    } else if (pkg !== 'business') {
+      window._chpaTabInitialized = false;
+      const chpaPane = document.getElementById('tab-chpa');
+      if (!bizVisible && chpaPane && chpaPane.style.display === 'block' && expBtn) {
+        showTab('expense', expBtn);
+      }
+    }
+  }
+
+  setDisp('tabBtnCredits', creditsVisible, 'inline-flex');
+  setDisp('tabBtnPlanned', allowed.planningEnabled, 'inline-flex');
+  setDisp('tabBtnBusiness', bizVisible, 'inline-flex');
+  setDisp('tabBtnGoals', allowed.goalsEnabled, 'inline-flex');
+  setDisp('tabBtnFixed', allowed.fixedEnabled, 'inline-flex');
+
+  setDisp('creditsListSection', creditsVisible, 'block');
+  setDisp('plannedListSection', allowed.planningEnabled, 'block');
+  setDisp('incIsChpaWrap', bizVisible, 'block');
+  if (!bizVisible) {
+    const isChpaEl = document.getElementById('incIsChpa');
+    if (isChpaEl) isChpaEl.checked = false;
+  }
+
+  const txBizOpt = document.getElementById('txFilterBizOpt');
+  if (txBizOpt) {
+    txBizOpt.disabled = !bizVisible;
+    txBizOpt.hidden = !bizVisible;
+  }
+
+  setDisp('subtabBtnPlanning', allowed.planningEnabled, 'block');
+  setDisp('cfgCreditsRow', allowed.creditsEnabled, 'flex');
+  setDisp('cfgBusinessRow', allowed.businessEnabled, 'flex');
+  setDisp('cfgPlanningRow', allowed.planningEnabled, 'flex');
+  setDisp('cfgCreditLabelWrap', creditsVisible, 'grid');
+  setDisp('cfgBusinessCard', bizVisible, 'block');
+
+  const cfgCredChk = document.getElementById('cfgCreditsEnabled');
+  const cfgBizChk = document.getElementById('cfgBusinessEnabled');
+  const cfgPlanChk = document.getElementById('cfgPlanEnabled');
+  if (cfgCredChk) cfgCredChk.disabled = !allowed.creditsEnabled;
+  if (cfgBizChk) cfgBizChk.disabled = !allowed.businessEnabled;
+  if (cfgPlanChk) cfgPlanChk.disabled = !allowed.planningEnabled;
+
+  const pkgBanner = document.getElementById('cfgPackageBanner');
+  if (pkgBanner) {
+    if (saasState.saasMode) {
+      pkgBanner.style.display = 'block';
+      pkgBanner.innerHTML = pkg === 'full'
+        ? `Tu paquete activo es <strong>${escHtml(pkgInfo.label)}</strong>: tienes todos los módulos personales y de negocio habilitados.`
+        : `Tu paquete activo es <strong>${escHtml(pkgInfo.label)}</strong>. ${pkg === 'personal' ? 'El módulo de Negocio/Ventas está reservado para Pack Negocio o Suite Completa.' : 'Los módulos personales (Cashea, Metas y Compromisos del hogar) están ocultos para enfocarte en tu negocio.'} <a href="#" onclick="event.preventDefault(); openBotAndPlanTab();" style="font-weight:700; color:var(--accent);">Cambiar paquete →</a>`;
+    } else {
+      pkgBanner.style.display = 'none';
+    }
+  }
+}
 
 function getStoredToken() {
   return localStorage.getItem(SESSION_STORAGE_KEY) || '';
@@ -527,8 +769,16 @@ function showTab(name, btn) {
   const pane = document.getElementById('tab-' + name);
   if (pane) pane.style.display = 'block';
   if (btn) btn.classList.add('active');
-  const isPrimary = name === 'expense' || name === 'income' || name === 'transfer';
-  toggleOperateMoreTabs(!isPrimary);
+  const inSecondary = Boolean(btn && btn.closest && btn.closest('#operateSecondaryTabs'));
+  if (getActivePackageType() === 'business') {
+    toggleOperateMoreTabs(false);
+  } else {
+    toggleOperateMoreTabs(inSecondary);
+  }
+  if (name === 'chpa' && currentData) {
+    renderBusinessInventoryUI(currentData);
+    updateChpaPreview();
+  }
 }
 
 function showConfigSubtab(name, btn) {
@@ -922,15 +1172,10 @@ function render(data, opts = {}) {
   document.getElementById('incScheduleWrap').style.display = planning.enabled ? 'block' : 'none';
   if (!planning.enabled) document.getElementById('incSchedule').value = '';
 
-  document.getElementById('kpiCasheaCard').style.display = modules.creditsEnabled ? 'block' : 'none';
-  document.getElementById('tabBtnCredits').style.display = modules.creditsEnabled ? 'inline-flex' : 'none';
+  applyPackageUiVisibility(data);
   document.getElementById('tabBtnCredits').textContent = modules.creditLabel;
   document.getElementById('kpiCreditsLabel').textContent = `Obligaciones (${modules.creditLabel})`;
   document.getElementById('creditsSectionTitle').textContent = `Obligaciones Pendientes (${modules.creditLabel})`;
-  document.getElementById('creditsListSection').style.display = modules.creditsEnabled ? 'block' : 'none';
-
-  document.getElementById('kpiBizCard').style.display = modules.businessEnabled ? 'block' : 'none';
-  document.getElementById('tabBtnBusiness').style.display = modules.businessEnabled ? 'inline-flex' : 'none';
 
   const pill = document.getElementById('topBcvPill');
   if (pill) {
@@ -961,7 +1206,9 @@ function render(data, opts = {}) {
       freeSubEl.textContent = `Faltan $${fmtNum(summary.commitmentShortfallUsd)} para cubrir compromisos y metas`;
       freeSubEl.style.color = '#fbbf24';
     } else {
-      freeSubEl.textContent = 'Liquidez disponible tras obligaciones y reservas';
+      freeSubEl.textContent = getActivePackageType() === 'business'
+        ? 'Liquidez operativa disponible en tus cuentas del negocio'
+        : 'Liquidez disponible tras obligaciones y reservas';
       freeSubEl.style.color = '';
     }
   }
@@ -990,9 +1237,15 @@ function render(data, opts = {}) {
 
   document.getElementById('kpiReceivables').textContent = `$${fmtNum(summary.receivablesUsd)}`;
   const biz = summary.businessConfig || { name: 'Emprendimiento', unitLabel: 'unidades' };
-  document.getElementById('headerBizName').textContent = biz.name;
-  document.getElementById('kpiBizLabel').textContent = `Cuentas por cobrar & ${biz.name}`;
-  document.getElementById('tabBtnBusiness').textContent = biz.name;
+  const pkgNow = getActivePackageType();
+  const bizAllowedNow = (getPackageInfoClient(pkgNow).allowedModules || {}).businessEnabled !== false && (!summary.modulesConfig || summary.modulesConfig.businessEnabled !== false);
+  document.getElementById('headerBizName').textContent = bizAllowedNow ? biz.name : 'Billetera Personal';
+  document.getElementById('kpiBizLabel').textContent = bizAllowedNow
+    ? `Cuentas por cobrar & ${biz.name}`
+    : 'Cuentas por cobrar (Préstamos)';
+  document.getElementById('tabBtnBusiness').textContent = biz.name === 'Emprendimiento'
+    ? 'Negocio'
+    : biz.name;
   document.getElementById('incIsChpaLabel').textContent = `Es retorno de ${biz.name} (descuenta capital pendiente antes de contar ganancia)`;
   document.getElementById('txFilterBizOpt').textContent = biz.name;
   if (document.activeElement !== document.getElementById('bizNameInput')) {
@@ -1002,7 +1255,16 @@ function render(data, opts = {}) {
     document.getElementById('bizUnitInput').value = biz.unitLabel;
   }
   const paySub = (summary.payablesUsd || 0) > 0 ? ` · Debo: $${fmtNum(summary.payablesUsd)}` : '';
-  document.getElementById('kpiChpaSub').textContent = `Cap: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Gan: $${fmtNum(summary.chpa.netProfitUsd)} · Stock: ${summary.chpa.stockUnits}${paySub}`;
+  if (bizAllowedNow) {
+    const prodCount = Array.isArray(summary.products) ? summary.products.length : 0;
+    const prodLabel = prodCount > 0 ? `${prodCount} art.` : `Stock: ${summary.chpa.stockUnits}`;
+    const lowBadge = (summary.lowStockCount || 0) > 0 ? ` · ⚠️ ${summary.lowStockCount} bajo` : '';
+    document.getElementById('kpiChpaSub').textContent = `Cap: $${fmtNum(summary.chpa.capitalInvestedPendingUsd)} · Gan: $${fmtNum(summary.chpa.netProfitUsd)} · ${prodLabel}${lowBadge}${paySub}`;
+  } else {
+    const recCnt = (summary.openReceivables || []).length;
+    document.getElementById('kpiChpaSub').textContent = `${recCnt} préstamo(s) activo(s)${paySub}`;
+  }
+  renderBusinessInventoryUI(data);
   toggleChpaMode();
   toggleLoanDirectionUI();
   renderRemindersAndPrefs(summary);
@@ -1047,7 +1309,12 @@ function render(data, opts = {}) {
             <td><span class="badge-pill ${badgeCls}">${badge}</span></td>
             <td><strong>${escHtml(l.personName)}</strong><div class="subtitle">${formatDateVE(l.date)}${dueTxt}${noteTxt}</div></td>
             <td>${fmtNum(l.remainingAccount)} ${escHtml(l.currency)}</td>
-            <td><button class="small" onclick="repayLoan('${escHtml(l.id)}', '${escHtml(l.currency)}', ${l.remainingAccount}, '${escHtml(l.direction || 'receivable')}', ${isBizCredit ? 'true' : 'false'}, '${escHtml(l.personName)}')">${isPayable ? 'Pagar' : 'Cobrar'}</button></td>
+            <td style="white-space:nowrap;">
+              <div style="display:flex; gap:4px; justify-content:flex-end; flex-wrap:wrap;">
+                ${!isPayable ? `<button type="button" class="small secondary" onclick="sendLoanWhatsApp('${escHtml(l.id)}')" title="Enviar recordatorio de cobro por WhatsApp">📲 Cobrar</button>` : ''}
+                <button class="small" onclick="repayLoan('${escHtml(l.id)}', '${escHtml(l.currency)}', ${l.remainingAccount}, '${escHtml(l.direction || 'receivable')}', ${isBizCredit ? 'true' : 'false'}, '${escHtml(l.personName)}')">${isPayable ? 'Pagar' : 'Cobrar'}</button>
+              </div>
+            </td>
           </tr>
         `;
         }).join('')
@@ -1324,6 +1591,74 @@ function renderFixedAndProjection(data) {
   const netPeriod = Math.round(((projection.incomeThisMonthUsd || 0) - (projection.expensesThisMonthUsd || 0)) * 100) / 100;
   const periodLabel = netPeriod >= 0 ? 'Excedente del período' : 'Déficit del período';
   const periodCls = netPeriod >= 0 ? 'ok' : 'bad';
+
+  if (getActivePackageType() === 'business') {
+    const bizCard = document.getElementById('bizChartSummaryCard');
+    if (bizCard) bizCard.style.display = 'none';
+    const chpa = summary.chpa || {};
+    const recCount = (summary.openReceivables || []).length;
+    document.getElementById('projectionGrid').innerHTML = `
+      <div class="kpi-mini-card">
+        <div class="kpi-label">${periodLabel}</div>
+        <div class="kpi-val ${periodCls}" style="font-size:1.12rem;">$${fmtNum(Math.abs(netPeriod))}</div>
+        <div class="kpi-sub">Entradas: $${fmtNum(projection.incomeThisMonthUsd)} · Salidas: $${fmtNum(projection.expensesThisMonthUsd)}</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Capital y Ganancia Neta</div>
+        <div class="kpi-val ok" style="font-size:1.12rem;">$${fmtNum(chpa.netProfitUsd || 0)}</div>
+        <div class="kpi-sub">Por recuperar: $${fmtNum(chpa.capitalInvestedPendingUsd || 0)} · Invertido: $${fmtNum(chpa.totalInvestedUsd || 0)}</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Inventario en Mercancía</div>
+        <div class="kpi-val" style="font-size:1.12rem;">$${fmtNum(summary.inventoryCostUsd || 0)}</div>
+        <div class="kpi-sub">Venta est.: $${fmtNum(summary.inventoryRetailUsd || 0)} · ${(summary.products || []).length} art. (${summary.lowStockCount || 0} bajos)</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Cuentas por Cobrar (Fiados)</div>
+        <div class="kpi-val ${(summary.receivablesUsd || 0) > 0 ? 'warn' : ''}" style="font-size:1.12rem;">$${fmtNum(summary.receivablesUsd || 0)}</div>
+        <div class="kpi-sub">${recCount} cliente(s) pendiente(s) por cobrar</div>
+      </div>
+    `;
+    return;
+  }
+
+  const bizCard = document.getElementById('bizChartSummaryCard');
+  const bizGrid = document.getElementById('bizProjectionGrid');
+  const bizAllowed = (getPackageInfoClient(getActivePackageType()).allowedModules || {}).businessEnabled !== false
+    && (!summary.modulesConfig || summary.modulesConfig.businessEnabled !== false);
+  if (bizCard && bizGrid) {
+    if (bizAllowed) {
+      const chpa = summary.chpa || {};
+      const bizName = (summary.businessConfig && summary.businessConfig.name) || 'Negocio';
+      const bizTitleEl = document.getElementById('bizChartSummaryTitle');
+      if (bizTitleEl) bizTitleEl.textContent = `Resumen Comercial — ${bizName}`;
+      bizCard.style.display = 'block';
+      bizGrid.innerHTML = `
+        <div class="kpi-mini-card">
+          <div class="kpi-label">Capital por recuperar</div>
+          <div class="kpi-val warn" style="font-size:1.1rem;">$${fmtNum(chpa.capitalInvestedPendingUsd || 0)}</div>
+          <div class="kpi-sub">Invertido total: $${fmtNum(chpa.totalInvestedUsd || 0)}</div>
+        </div>
+        <div class="kpi-mini-card">
+          <div class="kpi-label">Ganancia neta real</div>
+          <div class="kpi-val ok" style="font-size:1.1rem;">$${fmtNum(chpa.netProfitUsd || 0)}</div>
+          <div class="kpi-sub">Capital recuperado: $${fmtNum(chpa.totalRecoveredUsd || 0)}</div>
+        </div>
+        <div class="kpi-mini-card">
+          <div class="kpi-label">Inventario en mercancía</div>
+          <div class="kpi-val" style="font-size:1.1rem;">$${fmtNum(summary.inventoryCostUsd || 0)}</div>
+          <div class="kpi-sub">Venta est.: $${fmtNum(summary.inventoryRetailUsd || 0)} · ${(summary.products || []).length} art.</div>
+        </div>
+        <div class="kpi-mini-card">
+          <div class="kpi-label">Por cobrar (Fiados / Prést.)</div>
+          <div class="kpi-val ${(summary.receivablesUsd || 0) > 0 ? 'warn' : ''}" style="font-size:1.1rem;">$${fmtNum(summary.receivablesUsd || 0)}</div>
+          <div class="kpi-sub">${(summary.openReceivables || []).length} cuenta(s) abierta(s)</div>
+        </div>
+      `;
+    } else {
+      bizCard.style.display = 'none';
+    }
+  }
 
   document.getElementById('projectionGrid').innerHTML = `
     <div class="kpi-mini-card">
@@ -1929,12 +2264,293 @@ function submitPlanned() {
     category: document.getElementById('planCategory').value
   }, 'Compromiso pendiente reservado.', ['planDesc', 'planAmount']);
 }
+let chpaSubView = 'sale';
+
+function setChpaSubView(viewName) {
+  chpaSubView = viewName || 'sale';
+  const formPane = document.getElementById('chpaFormPane');
+  const invPane = document.getElementById('chpaInventoryPane');
+  const modeGrp = document.getElementById('chpaModeGroup');
+  const modeEl = document.getElementById('chpaMode');
+  const saleBtn = document.getElementById('chpaSubTabSale');
+  const invBtn = document.getElementById('chpaSubTabInvest');
+  const catBtn = document.getElementById('chpaSubTabInventory');
+  [saleBtn, invBtn, catBtn].forEach(b => { if (b) b.classList.remove('active'); });
+  if (chpaSubView === 'inventory') {
+    if (catBtn) catBtn.classList.add('active');
+    if (formPane) formPane.style.display = 'none';
+    if (invPane) invPane.style.display = 'block';
+    return;
+  }
+  if (formPane) formPane.style.display = 'block';
+  if (invPane) invPane.style.display = 'none';
+  if (chpaSubView === 'invest') {
+    if (invBtn) invBtn.classList.add('active');
+    if (modeGrp) modeGrp.style.display = 'none';
+    if (modeEl) modeEl.value = 'invest';
+  } else {
+    if (saleBtn) saleBtn.classList.add('active');
+    if (modeGrp) modeGrp.style.display = 'block';
+    if (modeEl && modeEl.value === 'invest') modeEl.value = 'sale_now';
+  }
+  toggleChpaMode();
+}
+
+function renderBusinessInventoryUI(data) {
+  if (!data || !data.summary) return;
+  const summary = data.summary;
+  const biz = summary.businessConfig || { name: 'Negocio', unitLabel: 'unid' };
+  const products = summary.products || [];
+  const rate = Number(summary.bcvRate) || 0;
+
+  const miniEl = document.getElementById('bizMiniKpis');
+  if (miniEl) {
+    const chpa = summary.chpa || {};
+    miniEl.innerHTML = `
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Capital por recuperar</div>
+        <div class="kpi-val warn" style="font-size:1.05rem;">$${fmtNum(chpa.capitalInvestedPendingUsd || 0)}</div>
+        <div class="kpi-sub">Invertido: $${fmtNum(chpa.totalInvestedUsd || 0)}</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Ganancia neta real</div>
+        <div class="kpi-val ok" style="font-size:1.05rem;">$${fmtNum(chpa.netProfitUsd || 0)}</div>
+        <div class="kpi-sub">Recuperado: $${fmtNum(chpa.totalRecoveredUsd || 0)}</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Valor en mercancía</div>
+        <div class="kpi-val" style="font-size:1.05rem;">$${fmtNum(summary.inventoryCostUsd || 0)}</div>
+        <div class="kpi-sub">Precio venta est.: $${fmtNum(summary.inventoryRetailUsd || 0)}</div>
+      </div>
+      <div class="kpi-mini-card">
+        <div class="kpi-label">Productos en catálogo</div>
+        <div class="kpi-val" style="font-size:1.05rem;">${products.length} artículo${products.length === 1 ? '' : 's'}</div>
+        <div class="kpi-sub">${(summary.lowStockCount || 0) > 0
+          ? `<span class="bad" style="font-weight:700;">⚠️ ${summary.lowStockCount} por reponer</span>`
+          : 'Todos con buen stock'}</div>
+      </div>
+    `;
+  }
+
+  const sel = document.getElementById('chpaProductSelect');
+  if (sel) {
+    const prev = sel.value;
+    const mode = (document.getElementById('chpaMode') && document.getElementById('chpaMode').value) || 'sale_now';
+    const filtered = mode === 'invest'
+      ? products
+      : products.filter(p => p.kind === 'sale');
+    const emptyLabel = mode === 'invest'
+      ? '-- Compra / Insumo general (sin catálogo) --'
+      : '-- Venta libre (sin producto del catálogo) --';
+    sel.innerHTML = `<option value="">${emptyLabel}</option>` + filtered.map(p => {
+      const tag = p.kind === 'supply' ? '[Insumo] ' : '';
+      const priceInfo = mode === 'invest'
+        ? `Costo: $${fmtNum(p.costUsd)} · Stock: ${p.stock} ${p.unit}`
+        : `Venta: $${fmtNum(p.priceUsd)} · Stock: ${p.stock} ${p.unit}`;
+      return `<option value="${escHtml(p.id)}">${escHtml(tag + p.name)} (${escHtml(priceInfo)})</option>`;
+    }).join('');
+    if (prev && filtered.some(p => p.id === prev)) sel.value = prev;
+  }
+
+  const grid = document.getElementById('bizProductsGrid');
+  if (grid) {
+    grid.innerHTML = products.length === 0
+      ? `<div class="subtitle" style="grid-column:1 / -1;">Aún no tienes artículos en ${escHtml(biz.name)}. Pulsa <strong>+ Nuevo Artículo</strong> para registrar qué compras, cuánto te cuesta, a cuánto lo vendes y tu stock.</div>`
+      : products.map(p => {
+          const badge = p.isLowStock
+            ? '<span class="badge-pill bad">STOCK BAJO</span>'
+            : '<span class="badge-pill ok">OK</span>';
+          const kindPill = p.kind === 'supply'
+            ? '<span class="badge-pill">Insumo</span>'
+            : '<span class="badge-pill">Venta</span>';
+          const saleTxt = p.kind === 'sale' && p.priceUsd > 0
+            ? `Venta: <strong>$${fmtNum(p.priceUsd)}</strong>${rate > 0 ? ` (${fmtNum(p.priceBs)} Bs)` : ''} · Margen: <strong>${p.marginPct}%</strong>`
+            : 'Uso interno / producción';
+          return `
+            <div class="account-card" style="flex-direction:column; align-items:stretch; gap:8px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <strong>${escHtml(p.name)}</strong>
+                  ${kindPill}
+                </div>
+                ${badge}
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap;">
+                <div class="subtitle" style="margin:0;">Costo: <strong>$${fmtNum(p.costUsd)}</strong> · ${saleTxt}</div>
+                <div style="font-size:0.95rem; font-weight:800;">${p.stock} ${escHtml(p.unit)}</div>
+              </div>
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                <button type="button" class="small secondary" onclick="openBusinessQuickAction('invest','${escHtml(p.id)}')">+ Comprar</button>
+                ${p.kind === 'sale' ? `<button type="button" class="small" onclick="openBusinessQuickAction('sale_now','${escHtml(p.id)}')">Vender</button>` : ''}
+                <button type="button" class="small secondary" onclick="openProductModal('${escHtml(p.id)}')">Editar</button>
+                <button type="button" class="small danger-outline" onclick="deleteBusinessProductUI('${escHtml(p.id)}')">✕</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+  }
+}
+
+function onChpaProductChange() {
+  if (!currentData || !currentData.summary) return;
+  const prodId = (document.getElementById('chpaProductSelect') && document.getElementById('chpaProductSelect').value) || '';
+  const prod = (currentData.summary.products || []).find(p => p.id === prodId);
+  const mode = (document.getElementById('chpaMode') && document.getElementById('chpaMode').value) || 'sale_now';
+  const cur = (document.getElementById('chpaCurrency') && document.getElementById('chpaCurrency').value) || 'USD';
+  const qty = Math.max(0, parseMoneyInput(document.getElementById('chpaStock').value) || 0);
+  const amtEl = document.getElementById('chpaAmount');
+  const descEl = document.getElementById('chpaDesc');
+  const rate = Number(currentData.summary.bcvRate) || 0;
+
+  if (prod && amtEl) {
+    const unitUsd = mode === 'invest' ? Number(prod.costUsd || 0) : Number(prod.priceUsd || 0);
+    if (unitUsd > 0 && qty > 0) {
+      const calc = cur === 'Bs' && rate > 0 ? unitUsd * qty * rate : (cur === 'USD' ? unitUsd * qty : 0);
+      if (calc > 0) amtEl.value = (Math.round(calc * 100) / 100).toFixed(2);
+    }
+    if (descEl && (!descEl.value || descEl.dataset.autoFilled === '1')) {
+      descEl.value = `${mode === 'invest' ? 'Compra' : 'Venta'} ${qty || 1} ${prod.unit} ${prod.name}`;
+      descEl.dataset.autoFilled = '1';
+    }
+  }
+  updateChpaPreview();
+}
+
+function onChpaQuantityOrCurrencyChange() {
+  onChpaProductChange();
+}
+
+function updateChpaPreview() {
+  const prevEl = document.getElementById('chpaPreview');
+  if (!prevEl || !currentData || !currentData.summary) return;
+  const mode = (document.getElementById('chpaMode') && document.getElementById('chpaMode').value) || 'sale_now';
+  const cur = (document.getElementById('chpaCurrency') && document.getElementById('chpaCurrency').value) || 'USD';
+  const amt = parseMoneyInput(document.getElementById('chpaAmount').value);
+  const paidAmt = parseMoneyInput((document.getElementById('chpaPaidAmount') && document.getElementById('chpaPaidAmount').value) || 0);
+  const qty = parseMoneyInput(document.getElementById('chpaStock').value) || 0;
+  const prodId = (document.getElementById('chpaProductSelect') && document.getElementById('chpaProductSelect').value) || '';
+  const prod = (currentData.summary.products || []).find(p => p.id === prodId);
+  const rate = Number(currentData.summary.bcvRate) || 0;
+
+  if (!Number.isFinite(amt) || amt <= 0) {
+    prevEl.textContent = prod
+      ? `${prod.name} · Costo: $${fmtNum(prod.costUsd)}${prod.kind === 'sale' ? ` · Venta sugerida: $${fmtNum(prod.priceUsd)}` : ''} · Stock actual: ${prod.stock} ${prod.unit}`
+      : '';
+    return;
+  }
+
+  const usdEq = cur === 'Bs' ? (rate > 0 ? amt / rate : 0) : amt;
+  const eqTxt = cur === 'Bs'
+    ? (rate > 0 ? `≈ $${fmtNum(usdEq)} USD (BCV)` : 'Define tasa BCV para ver $')
+    : (rate > 0 ? `≈ ${fmtNum(amt * rate)} Bs (BCV)` : '');
+
+  if (mode === 'invest') {
+    const unitCost = qty > 0 && usdEq > 0 ? ` · Costo unitario: $${fmtNum(usdEq / qty)} c/u` : '';
+    prevEl.textContent = `${eqTxt}${unitCost}`;
+    return;
+  }
+
+  if (mode === 'sale_partial') {
+    const paid = Number.isFinite(paidAmt) && paidAmt > 0 ? paidAmt : 0;
+    const rem = Math.max(0, amt - paid);
+    prevEl.textContent = `${eqTxt} · Entra ahora: ${fmtNum(paid)} ${cur} · Queda por cobrar: ${fmtNum(rem)} ${cur}`;
+    return;
+  }
+
+  if (prod && prod.costUsd > 0 && qty > 0 && usdEq > 0) {
+    const estCost = prod.costUsd * qty;
+    const estMargin = usdEq - estCost;
+    prevEl.textContent = `${eqTxt} · Costo mercancía: $${fmtNum(estCost)} · Margen neto: $${fmtNum(estMargin)}`;
+    return;
+  }
+  prevEl.textContent = eqTxt;
+}
+
+function openProductModal(productId = '') {
+  const existing = productId && currentData && currentData.summary
+    ? (currentData.summary.products || []).find(p => p.id === productId)
+    : null;
+  const biz = (currentData && currentData.summary && currentData.summary.businessConfig) || { unitLabel: 'unid' };
+  openAppModal({
+    title: existing ? `Editar: ${existing.name}` : 'Nuevo Producto / Insumo',
+    subtitle: 'Registra cuánto te cuesta comprarlo, a cuánto lo vendes y tu stock mínimo para recibir alerta.',
+    fields: [
+      { name: 'name', label: 'Nombre del artículo *', value: existing ? existing.name : '', placeholder: 'Ej. Helado chocolate, Camisa, Saco jojoto' },
+      { name: 'kind', label: 'Tipo (escribe "venta" o "insumo")', value: existing ? (existing.kind === 'supply' ? 'insumo' : 'venta') : 'venta', placeholder: 'venta o insumo' },
+      { name: 'unit', label: 'Unidad (unid, kg, potes, cajas)', value: existing ? existing.unit : (biz.unitLabel || 'unid'), placeholder: 'unid' },
+      { name: 'costUsd', label: 'Precio de compra / Costo ($)', inputmode: 'decimal', value: existing ? String(existing.costUsd) : '0', placeholder: 'Ej. 2.50' },
+      { name: 'priceUsd', label: 'Precio de venta ($ — pon 0 si es insumo)', inputmode: 'decimal', value: existing ? String(existing.priceUsd) : '0', placeholder: 'Ej. 5.00' },
+      { name: 'stock', label: 'Stock actual', inputmode: 'decimal', value: existing ? String(existing.stock) : '0', placeholder: '0' },
+      { name: 'minStock', label: 'Stock mínimo (aviso stock bajo)', inputmode: 'decimal', value: existing ? String(existing.minStock) : '2', placeholder: '2' }
+    ],
+    confirmLabel: existing ? 'Guardar cambios' : 'Crear artículo',
+    onConfirm: async (vals) => {
+      const kindNorm = String(vals.kind || '').trim().toLowerCase().includes('insum') ? 'supply' : 'sale';
+      const ok = await runAction('/api/business/products/save', {
+        id: existing ? existing.id : null,
+        name: vals.name,
+        kind: kindNorm,
+        unit: vals.unit,
+        costUsd: vals.costUsd,
+        priceUsd: vals.priceUsd,
+        stock: vals.stock,
+        minStock: vals.minStock
+      }, existing ? 'Artículo actualizado.' : 'Artículo agregado al inventario.');
+      if (!ok) return false;
+    }
+  });
+}
+
+function deleteBusinessProductUI(productId) {
+  const prod = currentData && currentData.summary
+    ? (currentData.summary.products || []).find(p => p.id === productId)
+    : null;
+  if (!prod) return;
+  openAppModal({
+    title: `Quitar "${prod.name}"`,
+    subtitle: 'Se eliminará del catálogo corto (no borra tus movimientos ni saldos bancarios).',
+    confirmLabel: 'Eliminar',
+    confirmDanger: true,
+    onConfirm: async () => {
+      const ok = await runAction('/api/business/products/delete', { productId }, 'Artículo eliminado.');
+      if (!ok) return false;
+    }
+  });
+}
+
+function sendLoanWhatsApp(loanId) {
+  if (!currentData || !currentData.summary) return;
+  const loan = (currentData.summary.openLoans || []).find(l => l.id === loanId);
+  if (!loan) return;
+  const biz = (currentData.summary.businessConfig && currentData.summary.businessConfig.name) || 'Billetera $ / Bs';
+  const rate = Number(currentData.summary.bcvRate) || 0;
+  let eqLine = '';
+  if (loan.currency === 'USD' && rate > 0) {
+    eqLine = ` (≈ ${fmtNum(loan.remainingAccount * rate)} Bs a tasa BCV ${fmtNum(rate)})`;
+  } else if (loan.currency === 'Bs' && rate > 0) {
+    eqLine = ` (≈ $${fmtNum(loan.remainingAccount / rate)} USD a tasa BCV)`;
+  }
+  const msg = `Hola ${loan.personName} 👋 Te escribo de ${biz}. Te recuerdo amablemente el saldo pendiente: *${fmtNum(loan.remainingAccount)} ${loan.currency}*${eqLine}${loan.note ? ` (${loan.note})` : ''}. ¡Gracias!`;
+  openAppModal({
+    title: `Cobrar a ${loan.personName}`,
+    subtitle: 'Copia o abre WhatsApp con el mensaje ya calculado:',
+    fields: [{ name: 'msg', label: 'Mensaje de recordatorio', value: msg }],
+    confirmLabel: 'Abrir WhatsApp',
+    onConfirm: async (vals) => {
+      const finalMsg = vals.msg || msg;
+      try { await navigator.clipboard.writeText(finalMsg); } catch (_) {}
+      window.open(`https://wa.me/?text=${encodeURIComponent(finalMsg)}`, '_blank', 'noopener');
+    }
+  });
+}
+
 function toggleChpaMode() {
   const modeEl = document.getElementById('chpaMode');
   if (!modeEl) return;
   const mode = modeEl.value || 'sale_now';
   const biz = (currentData && currentData.summary && currentData.summary.businessConfig) || { name: 'Emprendimiento', unitLabel: 'unidades' };
   const accGrp = document.getElementById('chpaAccountGroup');
+  const paidGrp = document.getElementById('chpaPaidAmountGroup');
   const personGrp = document.getElementById('chpaPersonGroup');
   const dueGrp = document.getElementById('chpaDueDateGroup');
   const accLbl = document.getElementById('chpaAccountLabel');
@@ -1943,61 +2559,93 @@ function toggleChpaMode() {
   const descEl = document.getElementById('chpaDesc');
   const btnEl = document.getElementById('chpaSubmitBtn');
 
+  if (currentData) renderBusinessInventoryUI(currentData);
+
   if (mode === 'sale_credit') {
     if (accGrp) accGrp.style.display = 'none';
+    if (paidGrp) paidGrp.style.display = 'none';
     if (personGrp) personGrp.style.display = 'block';
     if (dueGrp) dueGrp.style.display = 'block';
     if (amtLbl) amtLbl.textContent = 'Monto fiado (por cobrar)';
-    if (stockLbl) stockLbl.textContent = `Unidades vendidas (${biz.unitLabel})`;
+    if (stockLbl) stockLbl.textContent = `Cantidad vendida (${biz.unitLabel})`;
     if (descEl) descEl.placeholder = 'Ej. 3 helados / Cartera';
     if (btnEl) btnEl.textContent = `Anotar Fiado en ${biz.name}`;
+  } else if (mode === 'sale_partial') {
+    if (accGrp) accGrp.style.display = 'block';
+    if (paidGrp) paidGrp.style.display = 'block';
+    if (personGrp) personGrp.style.display = 'block';
+    if (dueGrp) dueGrp.style.display = 'block';
+    if (accLbl) accLbl.textContent = 'Cuenta que recibe el abono';
+    if (amtLbl) amtLbl.textContent = 'Monto total de la venta';
+    if (stockLbl) stockLbl.textContent = `Cantidad vendida (${biz.unitLabel})`;
+    if (descEl) descEl.placeholder = 'Ej. Pote 1kg / Abono parcial';
+    if (btnEl) btnEl.textContent = `Registrar Venta + Abono en ${biz.name}`;
   } else if (mode === 'invest') {
     if (accGrp) accGrp.style.display = 'block';
+    if (paidGrp) paidGrp.style.display = 'none';
     if (personGrp) personGrp.style.display = 'none';
     if (dueGrp) dueGrp.style.display = 'none';
-    if (accLbl) accLbl.textContent = 'Cuenta que paga insumo';
-    if (amtLbl) amtLbl.textContent = 'Monto invertido';
-    if (stockLbl) stockLbl.textContent = `Stock agregado (${biz.unitLabel})`;
+    if (accLbl) accLbl.textContent = 'Cuenta que paga mercancía';
+    if (amtLbl) amtLbl.textContent = 'Total pagado';
+    if (stockLbl) stockLbl.textContent = `Cantidad comprada (${biz.unitLabel})`;
     if (descEl) descEl.placeholder = 'Ej. Compra de mercancía / insumos';
-    if (btnEl) btnEl.textContent = `Registrar Capital en ${biz.name}`;
+    if (btnEl) btnEl.textContent = `Registrar Compra en ${biz.name}`;
   } else {
     if (accGrp) accGrp.style.display = 'block';
+    if (paidGrp) paidGrp.style.display = 'none';
     if (personGrp) personGrp.style.display = 'none';
     if (dueGrp) dueGrp.style.display = 'none';
     if (accLbl) accLbl.textContent = 'Cuenta donde entra el pago';
     if (amtLbl) amtLbl.textContent = 'Monto de la venta';
-    if (stockLbl) stockLbl.textContent = `Unidades vendidas (${biz.unitLabel})`;
+    if (stockLbl) stockLbl.textContent = `Cantidad vendida (${biz.unitLabel})`;
     if (descEl) descEl.placeholder = 'Ej. 3 helados / Cartera';
     if (btnEl) btnEl.textContent = `Registrar Venta en ${biz.name}`;
   }
+  updateChpaPreview();
 }
 
 function submitChpa() {
   const bizName = (currentData && currentData.summary.businessConfig && currentData.summary.businessConfig.name) || 'Emprendimiento';
   const mode = (document.getElementById('chpaMode') && document.getElementById('chpaMode').value) || 'sale_now';
+  const productId = (document.getElementById('chpaProductSelect') && document.getElementById('chpaProductSelect').value) || null;
+  const qty = document.getElementById('chpaStock').value || 0;
+  const descEl = document.getElementById('chpaDesc');
+  const descVal = descEl ? descEl.value : '';
+
   if (mode === 'invest') {
     runAction('/api/chpa/invest', {
       accountId: document.getElementById('chpaAccount').value,
       inputCurrency: document.getElementById('chpaCurrency').value,
       amount: document.getElementById('chpaAmount').value,
-      stockUnitsAdded: document.getElementById('chpaStock').value,
-      description: document.getElementById('chpaDesc').value || `Inversión ${bizName}`,
+      productId,
+      quantity: qty,
+      stockUnitsAdded: qty,
+      description: descVal,
       date: document.getElementById('chpaDate').value || undefined
-    }, `Capital invertido en ${bizName}.`, ['chpaAmount', 'chpaDesc']);
+    }, `Compra de mercancía registrada en ${bizName}.`, ['chpaAmount', 'chpaDesc']).then((ok) => {
+      if (ok && descEl) descEl.dataset.autoFilled = '';
+    });
     return;
   }
-  const paidNow = mode === 'sale_now';
+
+  const paidNow = mode === 'sale_credit' ? false : (mode === 'sale_partial' ? 'partial' : true);
+  const paidAmount = mode === 'sale_partial' ? document.getElementById('chpaPaidAmount').value : 0;
   runAction('/api/business/sale', {
     paidNow,
-    accountId: paidNow ? document.getElementById('chpaAccount').value : null,
+    paidAmount,
+    productId,
+    quantity: qty,
+    accountId: mode === 'sale_credit' ? null : document.getElementById('chpaAccount').value,
     inputCurrency: document.getElementById('chpaCurrency').value,
     amount: document.getElementById('chpaAmount').value,
-    stockUnitsSold: document.getElementById('chpaStock').value || 0,
-    personName: paidNow ? 'Cliente' : (document.getElementById('chpaPerson').value || ''),
-    dueDate: paidNow ? null : (document.getElementById('chpaDueDate').value || null),
-    description: document.getElementById('chpaDesc').value || `Venta ${bizName}`,
+    stockUnitsSold: qty,
+    personName: mode === 'sale_now' ? 'Cliente' : (document.getElementById('chpaPerson').value || ''),
+    dueDate: mode === 'sale_now' ? null : (document.getElementById('chpaDueDate').value || null),
+    description: descVal,
     date: document.getElementById('chpaDate').value || undefined
-  }, paidNow ? `Venta de ${bizName} registrada.` : `Fiado de ${bizName} anotado.`, ['chpaAmount', 'chpaDesc', 'chpaPerson', 'chpaDueDate']);
+  }, mode === 'sale_credit' ? `Fiado de ${bizName} anotado.` : `Venta de ${bizName} registrada.`, ['chpaAmount', 'chpaPaidAmount', 'chpaDesc', 'chpaPerson', 'chpaDueDate']).then((ok) => {
+    if (ok && descEl) descEl.dataset.autoFilled = '';
+  });
 }
 function saveBusinessConfig() {
   runAction('/api/business/config', {
@@ -2327,20 +2975,35 @@ function showAuthMode(mode, btn) {
 let lastPublicRequestMsg = '';
 
 function updatePublicRequestSummary() {
+  const pkg = (document.getElementById('reqPackage') && document.getElementById('reqPackage').value) || 'personal';
   const tier = (document.getElementById('reqTier') && document.getElementById('reqTier').value) || 'basic';
   const cycle = (document.getElementById('reqCycle') && document.getElementById('reqCycle').value) || 'trial_7d';
   const plans = saasState.plans || {};
-  const plan = plans[tier] || { label: 'Básico', monthlyUsd: 1, annualUsd: 7 };
+  const plan = plans[tier] || { label: formatTierLabel(tier) };
+  const pkgLabel = formatPackageLabel(pkg);
+  const monthlyUsd = getPackagePriceUsd(tier, pkg, 'monthly');
+  const annualUsd = getPackagePriceUsd(tier, pkg, 'annual');
+
+  const tierSel = document.getElementById('reqTier');
+  if (tierSel) {
+    Array.from(tierSel.options).forEach(opt => {
+      const t = opt.value;
+      const m = getPackagePriceUsd(t, pkg, 'monthly');
+      const a = getPackagePriceUsd(t, pkg, 'annual');
+      opt.textContent = `${formatTierLabel(t)} ($${m}/mes · $${a}/año)`;
+    });
+  }
+
   const payFields = document.getElementById('reqPayFields');
   if (payFields) payFields.style.display = cycle === 'trial_7d' ? 'none' : 'block';
   const summaryEl = document.getElementById('saasPublicPlansSummary');
   if (summaryEl) {
     if (cycle === 'trial_7d') {
-      summaryEl.textContent = `Solicitud de 7 días de prueba gratis (${plan.label}). Luego puedes renovar por mes ($${plan.monthlyUsd || 1}) o año ($${plan.annualUsd || 7}).`;
+      summaryEl.textContent = `Solicitud de 7 días de prueba gratis (${pkgLabel} · ${plan.label}). Luego puedes renovar por mes ($${monthlyUsd}) o año ($${annualUsd}).`;
     } else if (cycle === 'monthly') {
-      summaryEl.textContent = `Plan ${plan.label} · 1 mes: $${plan.monthlyUsd || 1} USD (o equivalente a tasa BCV).`;
+      summaryEl.textContent = `${pkgLabel} · Plan ${plan.label} · 1 mes: $${monthlyUsd} USD (o equivalente a tasa BCV).`;
     } else {
-      summaryEl.textContent = `Plan ${plan.label} · 1 año: $${plan.annualUsd || 7} USD (o equivalente a tasa BCV).`;
+      summaryEl.textContent = `${pkgLabel} · Plan ${plan.label} · 1 año: $${annualUsd} USD (o equivalente a tasa BCV).`;
     }
   }
 }
@@ -2385,19 +3048,20 @@ async function submitAccessRequest() {
       const phone = document.getElementById('reqPhone').value.trim();
       const email = document.getElementById('reqEmail').value.trim();
       const pin = document.getElementById('reqPin').value;
+      const requestedPackage = (document.getElementById('reqPackage') && document.getElementById('reqPackage').value) || 'personal';
       const requestedTier = document.getElementById('reqTier').value;
       const requestedCycle = document.getElementById('reqCycle').value;
       const paymentMethod = document.getElementById('reqPayMethod').value;
       const reference = document.getElementById('reqPayRef').value.trim();
 
       const data = await api('/api/auth/request-access', 'POST', {
-        name, phone, email, pin, requestedTier, requestedCycle, paymentMethod, reference
+        name, phone, email, pin, requestedPackage, requestedTier, requestedCycle, paymentMethod, reference
       });
       const req = data.request || {};
       const cycleTxt = requestedCycle === 'annual' ? '1 año' : (requestedCycle === 'monthly' ? '1 mes' : '7 días gratis');
-      lastPublicRequestMsg = `Hola, acabo de enviar mi solicitud para Billetera $ / Bs:\n• Nombre: ${req.name}\n• Contacto: ${req.phone || req.email}\n• Plan: ${formatTierLabel(req.requestedTier)} (${cycleTxt})${req.reference ? `\n• Ref: ${req.reference}` : ''}`;
+      lastPublicRequestMsg = `Hola, acabo de enviar mi solicitud para Billetera $ / Bs:\n• Nombre: ${req.name}\n• Contacto: ${req.phone || req.email}\n• Paquete: ${formatPackageLabel(req.requestedPackage)} · Plan: ${formatTierLabel(req.requestedTier)} (${cycleTxt})${req.reference ? `\n• Ref: ${req.reference}` : ''}`;
       document.getElementById('reqAccessSentSummary').textContent =
-        `${req.name} · ${req.phone || req.email} · ${cycleTxt}. Cuando el administrador apruebe tu solicitud podrás entrar con tu teléfono y clave.`;
+        `${req.name} (${formatPackageShortLabel(req.requestedPackage)}) · ${req.phone || req.email} · ${cycleTxt}. Cuando el administrador apruebe tu solicitud podrás entrar con tu teléfono y clave.`;
       document.getElementById('reqAccessFormWrap').style.display = 'none';
       document.getElementById('reqAccessSentBox').style.display = 'block';
       document.getElementById('saasAuthError').style.display = 'none';
@@ -2562,14 +3226,22 @@ function formatTierLabel(tier) {
 }
 
 function updateSaasPayPreview() {
-  const tier = document.getElementById('saasPayTier').value;
+  const pkgEl = document.getElementById('saasPayPackage');
+  const pkg = pkgEl ? pkgEl.value : getActivePackageType();
+  const tierSel = document.getElementById('saasPayTier');
+  const tier = tierSel ? tierSel.value : 'basic';
+  if (tierSel) {
+    Array.from(tierSel.options).forEach(opt => {
+      const t = opt.value;
+      opt.textContent = `${formatTierLabel(t)} ($${getPackagePriceUsd(t, pkg, 'monthly')}/mes · $${getPackagePriceUsd(t, pkg, 'annual')}/año)`;
+    });
+  }
   const cycleEl = document.getElementById('saasPayCycle');
   const cycle = cycleEl ? cycleEl.value : 'annual';
-  const plan = (saasState.plans && saasState.plans[tier]) || { monthlyUsd: 1, annualUsd: 7 };
-  const usd = cycle === 'monthly' ? Number(plan.monthlyUsd || 1) : Number(plan.annualUsd || 7);
+  const usd = getPackagePriceUsd(tier, pkg, cycle);
   const bcv = currentData && currentData.summary ? Number(currentData.summary.bcvRate || 0) : 0;
   const bsTxt = bcv > 0 ? ` ≈ ${fmtNum(usd * bcv)} Bs (a tasa BCV ${fmtNum(bcv)})` : ' (define tasa BCV para ver equivalente en Bs)';
-  document.getElementById('saasPayAmountPreview').textContent = `Monto (${cycle === 'monthly' ? '1 mes' : '1 año'}): $${fmtNum(usd)} USD${bsTxt}`;
+  document.getElementById('saasPayAmountPreview').textContent = `Monto ${formatPackageShortLabel(pkg)} (${cycle === 'monthly' ? '1 mes' : '1 año'}): $${fmtNum(usd)} USD${bsTxt}`;
 }
 
 function openConfigAccountsTab() {
@@ -2595,10 +3267,16 @@ function getTourStorageKey() {
 
 function getTourSteps() {
   const isMobile = window.innerWidth <= 960;
+  const pkg = getActivePackageType();
+  const step1Desc = pkg === 'business'
+    ? 'Aquí ves la caja operativa disponible de tu negocio tras descontar compromisos pendientes.'
+    : (pkg === 'personal'
+        ? 'Aquí ves cuánto puedes gastar hoy sin tocar tus cuotas de Cashea ni metas.'
+        : 'Aquí ves tu saldo disponible neto tras obligaciones de Cashea, compromisos y metas.');
   return [
     {
-      title: 'Tu Saldo disponible',
-      desc: 'Aquí ves cuánto puedes gastar hoy sin tocar tus cuotas de Cashea ni metas.',
+      title: pkg === 'business' ? 'Caja de tu Negocio' : 'Tu Saldo disponible',
+      desc: step1Desc,
       beforeShow: () => openAppView('home'),
       getTarget: () => document.querySelector('#view-home .wallet-hero-card')
     },
@@ -2631,12 +3309,18 @@ function getTourSteps() {
         : document.querySelector('#view-home .wallet-hero-actions'))
     },
     {
-      title: 'Conecta tu Bot de Telegram',
-      desc: 'Vincula tu Telegram en 1 toque para anotar desde el chat (¡nunca pedimos claves bancarias!).',
+      title: (saasState.user && Array.isArray(saasState.user.telegramChatIds) && saasState.user.telegramChatIds.length > 0)
+        ? 'Tu Bot de Telegram ya está conectado'
+        : 'Conecta tu Bot de Telegram',
+      desc: (saasState.user && Array.isArray(saasState.user.telegramChatIds) && saasState.user.telegramChatIds.length > 0)
+        ? 'Desde aquí gestionas tu vínculo o agregas otro chat en Telegram cuando quieras.'
+        : 'Vincula tu Telegram en 1 toque para anotar desde el chat (¡nunca pedimos claves bancarias!).',
       beforeShow: () => openAppView('bot'),
       getTarget: () => {
         const tg = document.getElementById('tgBotCard');
         if (tg && tg.offsetParent !== null) return tg;
+        const bar = document.getElementById('saasTgConnectedBar');
+        if (bar && bar.offsetParent !== null) return bar;
         return document.getElementById('botReply') || document.getElementById('view-bot');
       }
     }
@@ -2834,7 +3518,15 @@ function renderSaasUserUi() {
   if (avatarEl) avatarEl.textContent = initials;
 
   document.getElementById('saasUserName').textContent = u.name;
-  document.getElementById('saasUserPlanBadge').textContent = formatTierLabel(u.planTier);
+  document.getElementById('saasUserPlanBadge').textContent = `${formatPackageShortLabel(u.packageType)} · ${formatTierLabel(u.planTier)}`;
+  const payPkgEl = document.getElementById('saasPayPackage');
+  if (payPkgEl && !payPkgEl.dataset.userTouched && u.packageType) {
+    payPkgEl.value = u.packageType;
+    payPkgEl.onchange = () => {
+      payPkgEl.dataset.userTouched = '1';
+      updateSaasPayPreview();
+    };
+  }
   const lic = u.license || {};
   const expText = u.expiresAt ? ` · Vence ${formatDateVE(u.expiresAt)} (${lic.daysRemaining || 0}d)` : '';
   const statusLabel = lic.effectiveStatus === 'trial' ? 'Prueba gratis' : (lic.active ? 'Activo' : 'Vencido / Susp.');
@@ -2916,7 +3608,7 @@ function renderSaasUserUi() {
     if (tgSetupGuide) tgSetupGuide.style.display = 'none';
   }
 
-  document.getElementById('saasPlanSummaryText').textContent = `Plan actual: ${formatTierLabel(u.planTier)} · Estado: ${statusLabel}${expText}`;
+  document.getElementById('saasPlanSummaryText').textContent = `Paquete actual: ${formatPackageLabel(u.packageType)} · Plan: ${formatTierLabel(u.planTier)} · Estado: ${statusLabel}${expText}`;
   const isByok = u.planTier === 'pro_byok';
   document.getElementById('saasByokWrap').style.display = isByok ? 'block' : 'none';
   document.getElementById('saasBasicAiHint').style.display = u.planTier === 'basic' ? 'block' : 'none';
@@ -2954,17 +3646,18 @@ function renderBillingInstructions() {
 
 function buildPaymentMessageText() {
   const u = saasState.user || {};
+  const pkgEl = document.getElementById('saasPayPackage');
+  const pkg = pkgEl ? pkgEl.value : getActivePackageType();
   const tier = document.getElementById('saasPayTier').value;
   const cycle = (document.getElementById('saasPayCycle') && document.getElementById('saasPayCycle').value) || 'annual';
   const method = document.getElementById('saasPayMethod').value;
   const ref = document.getElementById('saasPayRef').value.trim();
-  const plan = (saasState.plans && saasState.plans[tier]) || { monthlyUsd: 1, annualUsd: 7 };
-  const usd = cycle === 'monthly' ? Number(plan.monthlyUsd || 1) : Number(plan.annualUsd || 7);
+  const usd = getPackagePriceUsd(tier, pkg, cycle);
   const bcv = currentData && currentData.summary ? Number(currentData.summary.bcvRate || 0) : 0;
   const bsTxt = bcv > 0 ? ` (${fmtNum(usd * bcv)} Bs a BCV)` : '';
   return [
     `Hola, soy ${u.name || 'cliente'} (${u.phone || u.email || ''}).`,
-    `Quiero activar/renovar el plan ${formatTierLabel(tier)} por ${cycle === 'monthly' ? '1 mes' : '1 año'} ($${fmtNum(usd)} USD${bsTxt}).`,
+    `Quiero activar/renovar ${formatPackageLabel(pkg)} · Plan ${formatTierLabel(tier)} por ${cycle === 'monthly' ? '1 mes' : '1 año'} ($${fmtNum(usd)} USD${bsTxt}).`,
     `Método: ${method}${ref ? ` · Ref: ${ref}` : ''}.`,
     'Aquí te envío mi comprobante.'
   ].join('\n');
@@ -3314,6 +4007,7 @@ async function saasSubmitPaymentReport() {
   return withBtnLock('payReport', async () => {
     try {
       await api('/api/billing/report', 'POST', {
+        requestedPackage: document.getElementById('saasPayPackage') ? document.getElementById('saasPayPackage').value : getActivePackageType(),
         requestedTier: document.getElementById('saasPayTier').value,
         billingCycle: document.getElementById('saasPayCycle').value,
         paymentMethod: document.getElementById('saasPayMethod').value,
@@ -3482,6 +4176,9 @@ function matchesAdminFilter(u, filter) {
   if (filter === 'trial') return Boolean(lic.active && st === 'trial');
   if (filter === 'suspended') return u.planStatus === 'suspended';
   if (filter === 'admins') return Boolean(u.isAdmin);
+  if (filter === 'pkg_personal') return (u.packageType || 'full') === 'personal';
+  if (filter === 'pkg_business') return (u.packageType || 'full') === 'business';
+  if (filter === 'pkg_full') return (u.packageType || 'full') === 'full';
   return true;
 }
 
@@ -3500,7 +4197,10 @@ function renderAdminUsersTable() {
       { key: 'expired', label: 'Vencidos' },
       { key: 'trial', label: 'Prueba' },
       { key: 'suspended', label: 'Suspendidos' },
-      { key: 'admins', label: 'Admins' }
+      { key: 'admins', label: 'Admins' },
+      { key: 'pkg_personal', label: 'Personal' },
+      { key: 'pkg_business', label: 'Negocio' },
+      { key: 'pkg_full', label: 'Completa' }
     ];
     pillsEl.innerHTML = defs.map(d => {
       const cnt = allUsers.filter(u => matchesAdminFilter(u, d.key)).length;
@@ -3528,6 +4228,7 @@ function renderAdminUsersTable() {
             <div style="flex:1 1 240px; min-width:0;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
                 <strong>${escHtml(u.name)}</strong>
+                <span class="badge-pill">${escHtml(formatPackageShortLabel(u.packageType))}</span>
                 ${u.isAdmin ? '<span class="badge-pill ok">Admin</span>' : ''}
                 <span class="badge-pill ${lic.active ? 'ok' : 'bad'}">${escHtml(formatStatusEs(st))}</span>
                 ${isExpiringSoon ? `<span class="badge-pill warn">Vence en ${lic.daysRemaining}d</span>` : ''}
@@ -3539,11 +4240,18 @@ function renderAdminUsersTable() {
               </div>
             </div>
             <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end; flex:1 1 280px;">
-              <select onchange="adminChangeUserTier('${escHtml(u.id)}', this.value)" style="padding:5px 8px; font-size:0.8rem; width:100%; max-width:240px;">
-                <option value="basic" ${u.planTier === 'basic' ? 'selected' : ''}>Básico ($1/mes · $7/año)</option>
-                <option value="pro_byok" ${u.planTier === 'pro_byok' ? 'selected' : ''}>Pro — Tu API ($2/mes · $12/año)</option>
-                <option value="pro_managed" ${u.planTier === 'pro_managed' ? 'selected' : ''}>Pro Todo Incluido ($3/mes · $20/año)</option>
-              </select>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; width:100%;">
+                <select onchange="adminChangeUserPackage('${escHtml(u.id)}', this.value)" style="padding:5px 8px; font-size:0.8rem; flex:1 1 130px; max-width:165px;" title="Paquete de uso">
+                  <option value="personal" ${(u.packageType || 'full') === 'personal' ? 'selected' : ''}>Pack Personal</option>
+                  <option value="business" ${(u.packageType || 'full') === 'business' ? 'selected' : ''}>Pack Negocio</option>
+                  <option value="full" ${(u.packageType || 'full') === 'full' ? 'selected' : ''}>Suite Completa</option>
+                </select>
+                <select onchange="adminChangeUserTier('${escHtml(u.id)}', this.value)" style="padding:5px 8px; font-size:0.8rem; flex:1 1 140px; max-width:210px;" title="Plan de IA">
+                  <option value="basic" ${u.planTier === 'basic' ? 'selected' : ''}>Básico ($${getPackagePriceUsd('basic', u.packageType || 'full', 'monthly')}/m · $${getPackagePriceUsd('basic', u.packageType || 'full', 'annual')}/a)</option>
+                  <option value="pro_byok" ${u.planTier === 'pro_byok' ? 'selected' : ''}>Pro Tu API ($${getPackagePriceUsd('pro_byok', u.packageType || 'full', 'monthly')}/m · $${getPackagePriceUsd('pro_byok', u.packageType || 'full', 'annual')}/a)</option>
+                  <option value="pro_managed" ${u.planTier === 'pro_managed' ? 'selected' : ''}>Pro Incluido ($${getPackagePriceUsd('pro_managed', u.packageType || 'full', 'monthly')}/m · $${getPackagePriceUsd('pro_managed', u.packageType || 'full', 'annual')}/a)</option>
+                </select>
+              </div>
               <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
                 <button type="button" class="small" onclick="adminAdjustDays('${escHtml(u.id)}', 7)">+7d</button>
                 <button type="button" class="small" onclick="adminAdjustDays('${escHtml(u.id)}', 30)">+1 Mes</button>
@@ -3678,6 +4386,9 @@ async function loadAdminOverview() {
     if (backBtn) backBtn.style.display = saasState.user ? 'inline-flex' : 'none';
 
     const data = await api('/api/admin/overview');
+    if (data.packages) saasState.packages = data.packages;
+    if (data.plans) saasState.plans = data.plans;
+    updateAdminCreatePreview();
     const users = data.users || [];
     const payments = data.payments || [];
     const accessRequests = data.accessRequests || [];
@@ -3703,6 +4414,9 @@ async function loadAdminOverview() {
     const expiringCount = users.filter(u => u.license && u.license.active && u.license.daysRemaining <= 5).length;
     const basicCount = users.filter(u => u.planTier === 'basic').length;
     const proCount = users.filter(u => u.planTier !== 'basic').length;
+    const persCount = users.filter(u => (u.packageType || 'full') === 'personal').length;
+    const bizCount = users.filter(u => (u.packageType || 'full') === 'business').length;
+    const fullCount = users.filter(u => (u.packageType || 'full') === 'full').length;
     const curMonth = todayCaracasISO().slice(0, 7);
     const monthRevenueUsd = payments
       .filter(p => p.status === 'approved' && String(p.resolvedAt || p.createdAt || '').slice(0, 7) === curMonth)
@@ -3712,7 +4426,7 @@ async function loadAdminOverview() {
       <div class="card">
         <div class="kpi-label">Total Clientes</div>
         <div class="kpi-val">${users.length}</div>
-        <div class="kpi-sub">${basicCount} Básico · ${proCount} Pro</div>
+        <div class="kpi-sub">${persCount} Pers · ${bizCount} Neg · ${fullCount} Comp (${basicCount} Bás / ${proCount} Pro)</div>
       </div>
       <div class="card">
         <div class="kpi-label">Activos Pagos</div>
@@ -3744,6 +4458,7 @@ async function loadAdminOverview() {
                 </div>
                 <div class="subtitle" style="margin-bottom:3px;">${escHtml(formatContactLine(r.phone, r.email))}</div>
                 <div class="subtitle">
+                  Paquete: <strong>${escHtml(formatPackageShortLabel(r.requestedPackage))}</strong> ·
                   Plan: <strong>${escHtml(formatTierLabel(r.requestedTier))}</strong> (${cyc}) ·
                   ${r.reference ? `${escHtml(r.paymentMethod)}: <strong>${escHtml(r.reference)}</strong>` : 'Sin pago previo'}
                   ${r.adminNote ? ` · Nota: ${escHtml(r.adminNote)}` : ''}
@@ -3751,6 +4466,11 @@ async function loadAdminOverview() {
               </div>
               <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
                 ${r.status === 'pending' ? `
+                  <select id="admReqPkg_${escHtml(r.id)}" style="padding:5px 7px; font-size:0.78rem; width:auto;" title="Paquete a activar">
+                    <option value="personal" ${(r.requestedPackage || 'personal') === 'personal' ? 'selected' : ''}>Pack Personal</option>
+                    <option value="business" ${r.requestedPackage === 'business' ? 'selected' : ''}>Pack Negocio</option>
+                    <option value="full" ${r.requestedPackage === 'full' ? 'selected' : ''}>Suite Completa</option>
+                  </select>
                   <button type="button" class="small" onclick="adminApproveAccess('${escHtml(r.id)}', 7)">Aprobar 7d</button>
                   <button type="button" class="small" onclick="adminApproveAccess('${escHtml(r.id)}', 30)">+1 Mes</button>
                   <button type="button" class="small" onclick="adminApproveAccess('${escHtml(r.id)}', 365)">+1 Año</button>
@@ -3775,6 +4495,7 @@ async function loadAdminOverview() {
               </div>
               <div class="subtitle" style="margin-bottom:3px;">${escHtml(formatContactLine(p.userPhone, p.userEmail))}</div>
               <div class="subtitle">
+                ${p.requestedPackage ? `<strong>${escHtml(formatPackageShortLabel(p.requestedPackage))}</strong> · ` : ''}
                 ${escHtml(formatTierLabel(p.requestedTier))} (${p.billingCycle === 'monthly' ? 'Mensual' : 'Anual'}) ·
                 <strong>$${fmtNum(p.amountUsd)}</strong>${p.amountBs > 0 ? ` (${fmtNum(p.amountBs)} Bs)` : ''} ·
                 ${escHtml(p.paymentMethod)}: <strong>${escHtml(p.reference)}</strong>
@@ -3819,6 +4540,17 @@ async function adminSaveBillingSettings() {
   }, 'Guardando...');
 }
 
+function updateAdminCreatePreview() {
+  const pkgEl = document.getElementById('admNewPackage');
+  const tierSel = document.getElementById('admNewTier');
+  if (!pkgEl || !tierSel) return;
+  const pkg = pkgEl.value || 'full';
+  Array.from(tierSel.options).forEach(opt => {
+    const t = opt.value;
+    opt.textContent = `${formatTierLabel(t)} ($${getPackagePriceUsd(t, pkg, 'monthly')}/mes · $${getPackagePriceUsd(t, pkg, 'annual')}/año)`;
+  });
+}
+
 async function adminCreateUser() {
   return withBtnLock('admCreateUser', async () => {
     try {
@@ -3827,6 +4559,7 @@ async function adminCreateUser() {
         phone: document.getElementById('admNewPhone').value,
         email: document.getElementById('admNewEmail').value,
         pin: document.getElementById('admNewPin').value,
+        packageType: document.getElementById('admNewPackage') ? document.getElementById('admNewPackage').value : 'full',
         planTier: document.getElementById('admNewTier').value,
         activeDays: Number(document.getElementById('admNewDays').value)
       });
@@ -3837,6 +4570,18 @@ async function adminCreateUser() {
       showToast(err.message, 'error');
     }
   }, 'Creando...');
+}
+
+async function adminChangeUserPackage(userId, packageType) {
+  return withBtnLock(`admPkg:${userId}`, async () => {
+    try {
+      await api('/api/admin/users/update', 'POST', { userId, packageType });
+      showToast(`Paquete cambiado a ${formatPackageLabel(packageType)}.`, 'success');
+      await loadAdminOverview();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
 }
 
 async function adminChangeUserTier(userId, planTier) {
@@ -3952,10 +4697,15 @@ function adminRemindUser(userId) {
   const u = (adminCache.users || []).find(item => item.id === userId);
   if (!u) return;
   const lic = u.license || {};
+  const pkg = u.packageType || 'full';
+  const pkgTxt = formatPackageLabel(pkg);
   const planTxt = formatTierLabel(u.planTier);
+  const mUsd = getPackagePriceUsd(u.planTier, pkg, 'monthly');
+  const aUsd = getPackagePriceUsd(u.planTier, pkg, 'annual');
+  const priceTxt = `($${mUsd}/mes o $${aUsd}/año)`;
   const msg = !lic.active
-    ? `Hola ${u.name} 👋 Tu acceso a Billetera $ / Bs (${planTxt}) venció el ${formatDateVE(u.expiresAt)}. ¿Deseas renovar por 1 mes o 1 año para reactivarlo?`
-    : `Hola ${u.name} 👋 Te recuerdo que tu ${planTxt} en Billetera $ / Bs vence pronto (${formatDateVE(u.expiresAt)}, quedan ${lic.daysRemaining || 0} días). Avísame si deseas renovarlo.`;
+    ? `Hola ${u.name} 👋 Tu acceso a Billetera $ / Bs (${pkgTxt} · ${planTxt}) venció el ${formatDateVE(u.expiresAt)}. ¿Deseas renovar por 1 mes o 1 año ${priceTxt} para reactivarlo?`
+    : `Hola ${u.name} 👋 Te recuerdo que tu ${pkgTxt} · ${planTxt} en Billetera $ / Bs vence pronto (${formatDateVE(u.expiresAt)}, quedan ${lic.daysRemaining || 0} días). Avísame si deseas renovarlo ${priceTxt}.`;
   showAdminReplyBanner(u.phone, msg);
   if (u.phone) {
     const cleanPhone = String(u.phone).replace(/\D+/g, '');
@@ -3981,11 +4731,13 @@ async function adminToggleSuspend(userId, currentStatus) {
 async function adminApproveAccess(requestId, days) {
   return withBtnLock(`admReqAppr:${requestId}`, async () => {
     try {
-      const res = await api('/api/admin/requests/approve', 'POST', { requestId, days });
+      const pkgEl = document.getElementById(`admReqPkg_${requestId}`);
+      const packageType = pkgEl ? pkgEl.value : undefined;
+      const res = await api('/api/admin/requests/approve', 'POST', { requestId, days, packageType });
       const u = res.user || {};
       const periodTxt = days >= 360 ? '1 año' : (days >= 28 ? '1 mes' : `${days} días gratis`);
       const appUrl = window.location.origin;
-      const reply = `✅ ¡Hola ${u.name}! Se confirmó tu acceso a Billetera $ / Bs por *${periodTxt}* (${formatTierLabel(u.planTier)}).\n\nYa puedes entrar con tu teléfono/correo (${u.phone || u.email}) y la clave que elegiste en:\n${appUrl}\n\nCódigo Telegram: /vincular ${u.linkCode}`;
+      const reply = `✅ ¡Hola ${u.name}! Se confirmó tu acceso a Billetera $ / Bs por *${periodTxt}* (${formatPackageLabel(u.packageType)} · ${formatTierLabel(u.planTier)}).\n\nYa puedes entrar con tu teléfono/correo (${u.phone || u.email}) y la clave que elegiste en:\n${appUrl}\n\nCódigo Telegram: /vincular ${u.linkCode}`;
       showAdminReplyBanner(u.phone, reply);
       showToast(`Solicitud aprobada por ${periodTxt}.`, 'success');
       await loadAdminOverview();
@@ -4030,7 +4782,7 @@ async function adminApprovePayment(requestId, days = 365) {
       const res = await api('/api/admin/payments/approve', 'POST', { requestId, days });
       const u = res.user || {};
       const periodTxt = days >= 360 ? '1 año' : (days >= 28 ? '1 mes' : `${days} días`);
-      const reply = `✅ ¡Hola ${u.name}! Tu pago fue verificado y se confirmó tu acceso por *${periodTxt}* (${formatTierLabel(u.planTier)}).\nVence el: ${formatDateVE(u.expiresAt)}.`;
+      const reply = `✅ ¡Hola ${u.name}! Tu pago fue verificado y se confirmó tu acceso por *${periodTxt}* (${formatPackageLabel(u.packageType)} · ${formatTierLabel(u.planTier)}).\nVence el: ${formatDateVE(u.expiresAt)}.`;
       showAdminReplyBanner(u.phone, reply);
       showToast(`Pago aprobado (${periodTxt}).`, 'success');
       await loadAdminOverview();
@@ -4113,6 +4865,7 @@ async function boot() {
       saasState.saasMode = true;
       saasState.allowPublicRegister = Boolean(authData.allowPublicRegister);
       saasState.plans = authData.plans || {};
+      saasState.packages = authData.packages || {};
       saasState.botUsername = authData.botUsername || '';
       saasState.billingInfo = authData.billingInfo || {};
       saasState.user = authData.user || null;

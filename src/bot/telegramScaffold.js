@@ -23,6 +23,9 @@ function buildDailyCheckInMessage(state, referenceDate, options = {}) {
   const day = parseInt(today.slice(8, 10), 10);
   const summary = engine.getFinancialSummary(state, today);
   const prefs = summary.botPreferences || { dailyCheckinEnabled: true, reminderAlertsEnabled: true, casheaAlertsEnabled: true };
+  const packageType = options.packageType || 'full';
+  const isBusinessOnly = packageType === 'business';
+  const isPersonalOnly = packageType === 'personal';
   const alerts = prefs.reminderAlertsEnabled !== false ? (summary.dueAlerts || []) : [];
 
   if (options.alertsOnly) {
@@ -31,13 +34,20 @@ function buildDailyCheckInMessage(state, referenceDate, options = {}) {
     return ['🔔 *Alertas del día — Billetera $ / Bs*', '', ...alertLines].join('\n');
   }
 
-  const lines = [
-    '👋 *Corte diario — Billetera $ / Bs*',
-    '¿Registraste algún ingreso, egreso o pago de obligación hoy?'
-  ];
+  const lines = isBusinessOnly
+    ? [
+        '👋 *Corte diario — Negocio $ / Bs*',
+        '¿Registraste ventas, cobranzas de fiados o egresos operativos hoy?'
+      ]
+    : [
+        '👋 *Corte diario — Billetera $ / Bs*',
+        isPersonalOnly
+          ? '¿Registraste algún ingreso, egreso o cuota hoy?'
+          : '¿Registraste algún ingreso, egreso o pago de obligación hoy?'
+      ];
 
   const planning = summary.planningConfig || { enabled: true, reserveLabel: 'Casa' };
-  if (planning.enabled) {
+  if (planning.enabled && !isBusinessOnly) {
     if (day >= 15 && day <= 17) {
       lines.push(`💰 Estás en ventana de cobro (15–17). Si ya cobraste, regístralo para apartar ${planning.reserveLabel}.`);
     } else if (day >= 21 && day <= 24) {
@@ -53,7 +63,7 @@ function buildDailyCheckInMessage(state, referenceDate, options = {}) {
   }
 
   const modules = summary.modulesConfig || { creditsEnabled: true, creditLabel: 'Créditos / Cashea' };
-  const upcoming = (prefs.casheaAlertsEnabled !== false && modules.creditsEnabled)
+  const upcoming = (prefs.casheaAlertsEnabled !== false && modules.creditsEnabled && !isBusinessOnly)
     ? summary.pendingInstallments.slice(0, 3)
     : [];
   if (upcoming.length > 0) {
@@ -66,7 +76,7 @@ function buildDailyCheckInMessage(state, referenceDate, options = {}) {
   }
 
   lines.push('');
-  lines.push(formatSummaryText(summary));
+  lines.push(formatSummaryText(summary, null, { packageType }));
   return lines.join('\n');
 }
 

@@ -8,7 +8,17 @@ const { loadEnvFile } = require('./config/env');
 const { loadLedger, saveLedger, DEFAULT_DATA_PATH } = require('./storage/ledgerStore');
 const repo = require('./storage/ledgerRepository');
 const tenantStore = require('./storage/tenantStore');
-const { getPlanCatalog, isLicenseActive, normalizeTier } = require('./core/saasRules');
+const {
+  getPlanCatalog,
+  getPackageCatalog,
+  getPackageInfo,
+  getPackageAllowedModules,
+  computeSubscriptionPriceUsd,
+  checkPackageFeatureAccess,
+  isLicenseActive,
+  normalizeTier,
+  normalizePackageType
+} = require('./core/saasRules');
 const {
   signSessionToken,
   verifySessionToken,
@@ -155,13 +165,14 @@ function serveStatic(res, reqPath) {
   return res.end(buf);
 }
 
-function buildStateResponse(state) {
+function buildStateResponse(state, extra = {}) {
   const normalized = engine.normalizeLedger(state);
   return {
     state: normalized,
     summary: engine.getFinancialSummary(normalized),
     projection: engine.getFinancialProjection(normalized),
-    charts: engine.getDashboardCharts(normalized)
+    charts: engine.getDashboardCharts(normalized),
+    ...extra
   };
 }
 
@@ -373,6 +384,8 @@ function createRequestHandler(dataFilePath = null, options = {}) {
     '/api/chpa/invest': (state, body) => engine.recordChpaInvestment(state, body),
     '/api/business/sale': (state, body) => engine.recordBusinessSale(state, body),
     '/api/business/config': (state, body) => engine.setBusinessConfig(state, body),
+    '/api/business/products/save': (state, body) => engine.upsertBusinessProduct(state, body),
+    '/api/business/products/delete': (state, body) => engine.deleteBusinessProduct(state, body),
     '/api/loans': (state, body) => engine.recordLoan(state, body),
     '/api/loans/repay': (state, body) => engine.recordLoanRepayment(state, body),
     '/api/reminders/add': (state, body) => engine.addReminder(state, body),
@@ -414,6 +427,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         const adminPin = resolveAdminPin();
         const botUsername = (options.botUsername !== undefined ? options.botUsername : (process.env.TELEGRAM_BOT_USERNAME || '')).trim();
         const plans = getPlanCatalog();
+        const packages = getPackageCatalog();
 
         const sessionToken = readTokenFromReq(req);
         const session = sessionToken && authSecret ? verifySessionToken(sessionToken, authSecret) : null;
@@ -433,6 +447,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             user,
             adminConfigured: Boolean(adminPin),
             plans,
+            packages,
             botUsername,
             billingInfo
           });
@@ -455,6 +470,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             email: body.email,
             pin: body.pin,
             requestedTier: body.requestedTier,
+            requestedPackage: body.requestedPackage,
             requestedCycle: body.requestedCycle,
             paymentMethod: body.paymentMethod,
             reference: body.reference,
@@ -465,11 +481,12 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             ? '1 año'
             : (requestDoc.requestedCycle === 'monthly' ? '1 mes' : '7 días gratis');
           const planInfo = plans[requestDoc.requestedTier] || plans.basic;
+          const reqPkgInfo = getPackageInfo(requestDoc.requestedPackage);
           const notifyText = [
             '🆕 *Nueva solicitud de acceso*',
             `• Nombre: *${requestDoc.name}*`,
             `• Contacto: ${requestDoc.phone || requestDoc.email}`,
-            `• Plan: *${planInfo.label}* · Tiempo: *${cycleLabel}*`,
+            `• Paquete: *${reqPkgInfo.label}* · Plan: *${planInfo.label}* · Tiempo: *${cycleLabel}*`,
             requestDoc.reference ? `• Pago (${requestDoc.paymentMethod}): Ref \`${requestDoc.reference}\`` : '• Sin comprobante previo (revisar)',
             requestDoc.note ? `• Nota: ${requestDoc.note}` : '',
             'Entra al *Panel Admin* para aprobar con un toque.'
@@ -679,6 +696,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
               accessRequests,
               securityLogs: (securityLogs || []).slice(0, 50),
               plans,
+              packages,
               botUsername,
               billingInfo
             });
@@ -701,6 +719,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
               phone: body.phone,
               pin: body.pin,
               planTier: body.planTier || 'basic',
+              packageType: body.packageType || 'full',
               planStatus: body.activeDays > 0 ? 'active' : 'trial',
               activeDays: Number(body.activeDays) || 0,
               trialDays: Number(body.trialDays) || 7,
@@ -734,6 +753,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
               email: body.email,
               role: body.role,
               planTier: body.planTier,
+              packageType: body.packageType,
               planStatus: body.planStatus,
               addDays: body.addDays,
               expiresAt: body.expiresAt,
@@ -768,7 +788,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             const periodTxt = resolvedDays >= 360 ? '1 año' : (resolvedDays >= 28 ? '1 mes' : `${resolvedDays} días`);
             await notifyUserTelegramSafely(
               result.user,
-              `✅ *¡Pago confirmado!*\nSe activó tu acceso por *${periodTxt}* (${result.user.planTier === 'pro_byok' ? 'Plan Pro' : 'Plan Básico'}).\nVence el: ${String(result.user.expiresAt || '').slice(0, 10)}`
+              `✅ *¡Pago confirmado!*\nSe activó tu acceso por *${periodTxt}* (${getPackageInfo(result.user.packageType).label} · ${(plans[result.user.planTier] || plans.basic).label}).\nVence el: ${String(result.user.expiresAt || '').slice(0, 10)}`
             );
             return sendJson(res, 200, { ok: true, ...result });
           }
@@ -785,6 +805,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             const result = await tenantStore.approveAccessRequest(body.requestId, {
               days: resolvedDays,
               planTier: body.planTier,
+              packageType: body.packageType,
               adminNote: body.adminNote
             }, tenantOpts);
             await security.appendSecurityLog('ADMIN_ACCESS_APPROVED', `Solicitud ${body.requestId} aprobada (+${result.request.approvedDays}d) -> ${result.user.id}`, securityOpts);
@@ -905,12 +926,20 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         const safeUser = withUserAdminFlag(tenantStore.sanitizeUser(rawUser));
         const license = isLicenseActive(rawUser);
 
+        const userPkgType = normalizePackageType(rawUser.packageType, 'full');
+        const userPkgInfo = getPackageInfo(userPkgType);
+        const userAllowedModules = getPackageAllowedModules(userPkgType);
+        const buildTenantStateResponse = (st) => {
+          const constrained = engine.applyPackageConstraints(st, userAllowedModules);
+          return buildStateResponse(constrained, { packageType: userPkgType, packageInfo: userPkgInfo });
+        };
+
         const readTenantState = () => tenantStore.loadUserLedger(rawUser.id, tenantOpts);
         const writeTenantState = (next) => tenantStore.saveUserLedger(rawUser.id, next, tenantOpts);
 
         if (req.method === 'GET' && pathname === '/api/auth/me') {
           const billingInfo = await tenantStore.getBillingSettings(tenantOpts);
-          return sendJson(res, 200, { user: safeUser, isAdmin: safeUser.isAdmin, license, plans, botUsername, billingInfo });
+          return sendJson(res, 200, { user: safeUser, isAdmin: safeUser.isAdmin, license, plans, packages, botUsername, billingInfo });
         }
 
         if (req.method === 'GET' && pathname === '/api/security/logs') {
@@ -933,15 +962,20 @@ function createRequestHandler(dataFilePath = null, options = {}) {
         if (req.method === 'POST' && pathname === '/api/billing/report') {
           const body = await readJsonBody(req);
           const tier = normalizeTier(body.requestedTier || 'basic');
+          const reqPackage = body.requestedPackage
+            ? normalizePackageType(body.requestedPackage, 'personal')
+            : 'personal';
+          const reqPackageInfo = getPackageInfo(reqPackage);
           const billingCycle = String(body.billingCycle || 'annual').toLowerCase() === 'monthly' ? 'monthly' : 'annual';
           const planInfo = plans[tier] || plans.basic;
           const userState = await readTenantState();
           const bcvRate = Number(userState.bcvRate) || 0;
-          const amountUsd = billingCycle === 'monthly' ? (Number(planInfo.monthlyUsd) || 1) : (Number(planInfo.annualUsd) || 7);
+          const amountUsd = computeSubscriptionPriceUsd({ tier, packageType: reqPackage, billingCycle });
           const amountBs = bcvRate > 0 ? engine.round2(amountUsd * bcvRate) : 0;
           const payment = await tenantStore.createPaymentRequest({
             userId: rawUser.id,
             requestedTier: tier,
+            requestedPackage: body.requestedPackage ? reqPackage : userPkgType,
             billingCycle,
             requestedDays: billingCycle === 'monthly' ? 30 : 365,
             amountUsd,
@@ -955,7 +989,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const notifyText = [
             '💳 *Nuevo pago reportado*',
             `• Cliente: *${safeUser.name}* (${safeUser.phone || safeUser.email})`,
-            `• Plan: *${planInfo.label}* (${billingCycle === 'monthly' ? '1 mes' : '1 año'} · $${amountUsd}${amountBs > 0 ? ` / ${amountBs} Bs` : ''})`,
+            `• Paquete: *${reqPackageInfo.label}* · Plan: *${planInfo.label}* (${billingCycle === 'monthly' ? '1 mes' : '1 año'} · $${amountUsd}${amountBs > 0 ? ` / ${amountBs} Bs` : ''})`,
             `• Método: ${payment.paymentMethod} · Ref: \`${payment.reference}\``,
             payment.note ? `• Nota: ${payment.note}` : ''
           ].filter(Boolean).join('\n');
@@ -969,7 +1003,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
             readTenantState(),
             tenantStore.getBillingSettings(tenantOpts)
           ]);
-          return sendJson(res, 200, { ...buildStateResponse(state), user: safeUser, isAdmin: safeUser.isAdmin, license, billingInfo });
+          return sendJson(res, 200, { ...buildTenantStateResponse(state), user: safeUser, isAdmin: safeUser.isAdmin, license, billingInfo });
         }
 
         if (req.method === 'POST' && pathname === '/api/auth/webauthn/register/options') {
@@ -1079,7 +1113,8 @@ function createRequestHandler(dataFilePath = null, options = {}) {
 
         if (req.method === 'GET' && pathname === '/api/bot/checkin') {
           const state = await readTenantState();
-          return sendJson(res, 200, { message: buildDailyCheckInMessage(state) });
+          const constrained = engine.applyPackageConstraints(state, userAllowedModules);
+          return sendJson(res, 200, { message: buildDailyCheckInMessage(constrained, undefined, { packageType: userPkgType }) });
         }
 
         if (req.method === 'POST' && pathname === '/api/bcv/sync') {
@@ -1093,7 +1128,7 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const current = await readTenantState();
           const next = engine.setBcvRate(current, result.rate, result.source);
           await writeTenantState(next);
-          return sendJson(res, 200, buildStateResponse(next));
+          return sendJson(res, 200, buildTenantStateResponse(next));
         }
 
         if (req.method === 'POST' && pathname === '/api/parallel/sync') {
@@ -1107,28 +1142,75 @@ function createRequestHandler(dataFilePath = null, options = {}) {
           const current = await readTenantState();
           const next = engine.setParallelRate(current, result.rate, result.source);
           await writeTenantState(next);
-          return sendJson(res, 200, buildStateResponse(next));
+          return sendJson(res, 200, buildTenantStateResponse(next));
         }
 
         if (req.method === 'POST' && pathname === '/api/bot/command') {
           const body = await readJsonBody(req);
           const current = await readTenantState();
-          const { state: next, reply } = handleBotCommand(current, body.text);
+          const { state: next, reply } = handleBotCommand(current, body.text, { packageType: userPkgType });
           if (next !== current) {
             await writeTenantState(next);
           }
           return sendJson(res, 200, {
             reply,
-            ...buildStateResponse(next)
+            ...buildTenantStateResponse(next)
           });
         }
 
         if (req.method === 'POST' && mutationRoutes[pathname]) {
           const body = await readJsonBody(req);
+          const featureMap = {
+            '/api/chpa/invest': 'business',
+            '/api/business/sale': 'business',
+            '/api/business/config': 'business',
+            '/api/business/products/save': 'business',
+            '/api/business/products/delete': 'business',
+            '/api/cashea': 'credits',
+            '/api/cashea/existing': 'credits',
+            '/api/cashea/pay': 'credits',
+            '/api/goals': 'goals',
+            '/api/goals/contribute': 'goals',
+            '/api/fixed': 'fixed',
+            '/api/fixed/pay': 'fixed',
+            '/api/fixed/delete': 'fixed',
+            '/api/planning/schedule/add': 'planning',
+            '/api/planning/schedule/delete': 'planning'
+          };
+          const requiredFeature = featureMap[pathname];
+          if (requiredFeature) {
+            const check = checkPackageFeatureAccess(userPkgType, requiredFeature);
+            if (!check.allowed) {
+              return sendJson(res, 403, { error: check.message, code: check.code, packageType: userPkgType });
+            }
+          }
+          if (pathname === '/api/planning/config' && body.enabled !== false) {
+            const check = checkPackageFeatureAccess(userPkgType, 'planning');
+            if (!check.allowed) {
+              return sendJson(res, 403, { error: check.message, code: check.code, packageType: userPkgType });
+            }
+          }
+          if (pathname === '/api/modules/config') {
+            if (body.businessEnabled === true) {
+              const check = checkPackageFeatureAccess(userPkgType, 'business');
+              if (!check.allowed) {
+                return sendJson(res, 403, { error: check.message, code: check.code, packageType: userPkgType });
+              }
+            }
+            if (body.creditsEnabled === true) {
+              const check = checkPackageFeatureAccess(userPkgType, 'credits');
+              if (!check.allowed) {
+                return sendJson(res, 403, { error: check.message, code: check.code, packageType: userPkgType });
+              }
+            }
+          }
           const current = await readTenantState();
-          const next = mutationRoutes[pathname](current, body);
+          let next = mutationRoutes[pathname](current, body);
+          if (pathname === '/api/modules/config') {
+            next = engine.applyPackageConstraints(next, userAllowedModules);
+          }
           await writeTenantState(next);
-          return sendJson(res, 200, buildStateResponse(next));
+          return sendJson(res, 200, buildTenantStateResponse(next));
         }
 
         return sendJson(res, 404, { error: 'Ruta no encontrada' });

@@ -573,6 +573,7 @@ button.icon-btn { padding: 7px 10px; min-width: 36px; }
 }
 @media (max-width: 520px) {
   .subtabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .subtabs.subtabs-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .container { padding: 12px; }
   .kpis { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 9px; }
   .kpi-val { font-size: 1.22rem; }
@@ -858,6 +859,7 @@ th { color: var(--muted); font-weight: 700; font-size: 0.76rem; text-transform: 
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  white-space: nowrap; flex-shrink: 0;
 }
 .badge-pill.warn { background: rgba(245, 158, 11, 0.14); color: var(--amber); border-color: rgba(245, 158, 11, 0.35); }
 .badge-pill.ok { background: var(--accent-soft); color: var(--accent); border-color: rgba(5, 150, 105, 0.3); }
@@ -1134,14 +1136,22 @@ button.small.danger-outline:hover:not(:disabled) {
   border-radius: 11px;
   border: 1px solid var(--border);
 }
+.operate-primary-tabs.has-more {
+  display: flex;
+  flex-wrap: wrap;
+}
 .operate-primary-tabs .tab-btn {
   background: transparent;
   border-color: transparent;
   padding: 8px 6px;
-  font-size: 0.85rem;
+  font-size: clamp(0.76rem, 2.7vw, 0.85rem);
   border-radius: 8px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.operate-primary-tabs.has-more .tab-btn {
+  flex: 1 1 30%;
 }
 .operate-primary-tabs .tab-btn.active {
   background: var(--accent);

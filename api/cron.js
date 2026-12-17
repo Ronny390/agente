@@ -2,7 +2,7 @@ const engine = require('../src/core/financeEngine');
 const { loadEnvFile } = require('../src/config/env');
 const repo = require('../src/storage/ledgerRepository');
 const tenantStore = require('../src/storage/tenantStore');
-const { isLicenseActive } = require('../src/core/saasRules');
+const { isLicenseActive, normalizePackageType, getPackageAllowedModules } = require('../src/core/saasRules');
 const { fetchBcvRate, fetchParallelRate } = require('../src/services/bcvService');
 const { buildDailyCheckInMessage, sendTelegramMessage } = require('../src/bot/telegramScaffold');
 const { appendSecurityLog } = require('../src/security/securityStore');
@@ -11,14 +11,17 @@ function todayCaracasISO() {
   return new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-function buildScheduledMessageForState(state, today) {
-  const normalized = engine.normalizeLedger(state);
+function buildScheduledMessageForState(state, today, extraOpts = {}) {
+  const pkgType = extraOpts.packageType ? normalizePackageType(extraOpts.packageType, 'full') : 'full';
+  const normalized = extraOpts.packageType
+    ? engine.applyPackageConstraints(state, getPackageAllowedModules(pkgType))
+    : engine.normalizeLedger(state);
   const prefs = normalized.botPreferences || { dailyCheckinEnabled: true, reminderAlertsEnabled: true };
   if (prefs.dailyCheckinEnabled !== false) {
-    return buildDailyCheckInMessage(normalized, today);
+    return buildDailyCheckInMessage(normalized, today, { packageType: pkgType });
   }
   if (prefs.reminderAlertsEnabled !== false) {
-    return buildDailyCheckInMessage(normalized, today, { alertsOnly: true });
+    return buildDailyCheckInMessage(normalized, today, { alertsOnly: true, packageType: pkgType });
   }
   return '';
 }
@@ -108,7 +111,7 @@ async function cronHandler(req, res, customDeps = {}) {
             state = engine.setBcvRate(state, bcv.rate, bcv.source);
           }
 
-          const message = buildScheduledMessageForState(state, today);
+          const message = buildScheduledMessageForState(state, today, { packageType: user.packageType });
           if (!message) {
             return { sentOk: 0, skipped: true };
           }

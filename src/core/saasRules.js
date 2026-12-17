@@ -30,6 +30,174 @@ const PLAN_CATALOG = {
   }
 };
 
+const PACKAGE_CATALOG = {
+  personal: {
+    packageType: 'personal',
+    label: 'Pack Personal',
+    shortLabel: 'Personal',
+    tagline: 'Para tu día a día y hogar',
+    description: 'Cuentas $ / Bs, ingresos, egresos, cambios entre cuentas, Cashea/créditos, compromisos fijos, metas y cuentas por cobrar.',
+    features: [
+      'Cuentas $ / Bs y cambios entre cuentas propias',
+      'Obligaciones Cashea / Krece y compromisos fijos',
+      'Planificación de cobros, metas y cuentas por cobrar'
+    ],
+    allowedModules: {
+      creditsEnabled: true,
+      businessEnabled: false,
+      planningEnabled: true,
+      goalsEnabled: true,
+      fixedEnabled: true
+    },
+    defaultModules: {
+      creditsEnabled: true,
+      creditLabel: 'Créditos / Cashea',
+      businessEnabled: false,
+      planningEnabled: true
+    },
+    pricing: {
+      basic: { monthlyUsd: 1, annualUsd: 7 },
+      pro_byok: { monthlyUsd: 2, annualUsd: 12 },
+      pro_managed: { monthlyUsd: 3, annualUsd: 20 }
+    }
+  },
+  business: {
+    packageType: 'business',
+    label: 'Pack Negocio',
+    shortLabel: 'Negocio',
+    tagline: 'Para ventas, stock y cobranza',
+    description: 'Caja comercial $ / Bs, inversión de capital y stock, ventas contado o fiadas, cobranza de clientes y ganancia neta.',
+    features: [
+      'Caja comercial $ / Bs y traspasos entre cuentas',
+      'Ventas de contado y fiadas, inventario y ganancia neta',
+      'Cuentas por cobrar de clientes y egresos operativos'
+    ],
+    allowedModules: {
+      creditsEnabled: false,
+      businessEnabled: true,
+      planningEnabled: false,
+      goalsEnabled: false,
+      fixedEnabled: false
+    },
+    defaultModules: {
+      creditsEnabled: false,
+      creditLabel: 'Créditos / Cashea',
+      businessEnabled: true,
+      planningEnabled: false
+    },
+    pricing: {
+      basic: { monthlyUsd: 2, annualUsd: 12 },
+      pro_byok: { monthlyUsd: 3, annualUsd: 18 },
+      pro_managed: { monthlyUsd: 4, annualUsd: 26 }
+    }
+  },
+  full: {
+    packageType: 'full',
+    label: 'Suite Completa',
+    shortLabel: 'Completa',
+    tagline: 'Personal + Negocio juntos',
+    description: 'Combina tus finanzas personales (Cashea, compromisos fijos, metas) con todo el control de tu negocio o emprendimiento.',
+    features: [
+      'Todo el Pack Personal (Cashea, fijos, metas)',
+      'Todo el Pack Negocio (ventas, stock, capital, fiados)',
+      'Panel y Bot de Telegram unificados en $ / Bs'
+    ],
+    allowedModules: {
+      creditsEnabled: true,
+      businessEnabled: true,
+      planningEnabled: true,
+      goalsEnabled: true,
+      fixedEnabled: true
+    },
+    defaultModules: {
+      creditsEnabled: true,
+      creditLabel: 'Créditos / Cashea',
+      businessEnabled: true,
+      planningEnabled: true
+    },
+    pricing: {
+      basic: { monthlyUsd: 3, annualUsd: 18 },
+      pro_byok: { monthlyUsd: 4, annualUsd: 24 },
+      pro_managed: { monthlyUsd: 5, annualUsd: 32 }
+    }
+  }
+};
+
+function normalizePackageType(pkg, fallback = 'full') {
+  const raw = String(pkg || '').trim().toLowerCase();
+  if (raw === 'personal' || raw === 'hogar') return 'personal';
+  if (raw === 'business' || raw === 'negocio' || raw === 'emprendimiento') return 'business';
+  if (raw === 'full' || raw === 'completa' || raw === 'suite' || raw === 'ambos' || raw === 'all') return 'full';
+  return fallback;
+}
+
+function getPackageCatalog() {
+  return JSON.parse(JSON.stringify(PACKAGE_CATALOG));
+}
+
+function getPackageInfo(pkg) {
+  return PACKAGE_CATALOG[normalizePackageType(pkg, 'full')];
+}
+
+function getPackageAllowedModules(pkg) {
+  return { ...getPackageInfo(pkg).allowedModules };
+}
+
+function computeSubscriptionPriceUsd({ tier = 'basic', packageType = 'personal', billingCycle = 'monthly' } = {}) {
+  const normPkg = normalizePackageType(packageType, 'personal');
+  const normTier = PLAN_CATALOG[String(tier || '').toLowerCase()] ? String(tier).toLowerCase() : 'basic';
+  const cycleKey = String(billingCycle || '').toLowerCase() === 'annual' ? 'annualUsd' : 'monthlyUsd';
+  const pkg = PACKAGE_CATALOG[normPkg] || PACKAGE_CATALOG.personal;
+  const priceRow = (pkg.pricing && pkg.pricing[normTier]) || PLAN_CATALOG[normTier] || PLAN_CATALOG.basic;
+  return Number(priceRow[cycleKey]) || 1;
+}
+
+function checkPackageFeatureAccess(packageType, featureKey) {
+  const normPkg = normalizePackageType(packageType, 'full');
+  const allowed = getPackageAllowedModules(normPkg);
+  if (featureKey === 'business' && !allowed.businessEnabled) {
+    return {
+      allowed: false,
+      code: 'PACKAGE_UPGRADE_REQUIRED',
+      packageType: normPkg,
+      message: 'El módulo de Negocio / Ventas no está incluido en tu Pack Personal. Solicita cambio a Pack Negocio o Suite Completa.'
+    };
+  }
+  if (featureKey === 'credits' && !allowed.creditsEnabled) {
+    return {
+      allowed: false,
+      code: 'PACKAGE_UPGRADE_REQUIRED',
+      packageType: normPkg,
+      message: 'Las cuotas y créditos personales (Cashea / Krece) no están incluidos en el Pack Negocio. Solicita Suite Completa.'
+    };
+  }
+  if (featureKey === 'planning' && !allowed.planningEnabled) {
+    return {
+      allowed: false,
+      code: 'PACKAGE_UPGRADE_REQUIRED',
+      packageType: normPkg,
+      message: 'La planificación automática de cobros del hogar no está incluida en el Pack Negocio. Solicita Suite Completa.'
+    };
+  }
+  if (featureKey === 'goals' && !allowed.goalsEnabled) {
+    return {
+      allowed: false,
+      code: 'PACKAGE_UPGRADE_REQUIRED',
+      packageType: normPkg,
+      message: 'Las metas personales de ahorro no están incluidas en el Pack Negocio. Solicita Suite Completa.'
+    };
+  }
+  if (featureKey === 'fixed' && !allowed.fixedEnabled) {
+    return {
+      allowed: false,
+      code: 'PACKAGE_UPGRADE_REQUIRED',
+      packageType: normPkg,
+      message: 'Los compromisos fijos personales no están incluidos en el Pack Negocio. Solicita Suite Completa.'
+    };
+  }
+  return { allowed: true, packageType: normPkg };
+}
+
 function getPlanCatalog() {
   const basicMonthly = Number(process.env.PLAN_PRICE_BASIC_MONTHLY_USD) || PLAN_CATALOG.basic.monthlyUsd;
   const basicPrice = Number(process.env.PLAN_PRICE_BASIC_USD) || PLAN_CATALOG.basic.annualUsd;
@@ -195,8 +363,15 @@ function resolveAiAccess(user, options = {}) {
 
 module.exports = {
   PLAN_CATALOG,
+  PACKAGE_CATALOG,
   getPlanCatalog,
+  getPackageCatalog,
+  getPackageInfo,
+  getPackageAllowedModules,
+  computeSubscriptionPriceUsd,
+  checkPackageFeatureAccess,
   normalizeTier,
+  normalizePackageType,
   isLicenseActive,
   resolveAiAccess,
   todayCaracasISO

@@ -14,6 +14,7 @@ const {
   verifySessionToken
 } = require('../src/security/cryptoVault');
 const tenantStore = require('../src/storage/tenantStore');
+const { computeSubscriptionPriceUsd, getPackageCatalog } = require('../src/core/saasRules');
 const { createRequestHandler } = require('../src/server');
 const { processTelegramUpdate } = require('../src/bot/updateProcessor');
 const cronHandler = require('../api/cron');
@@ -761,6 +762,170 @@ async function run() {
     assert.strictEqual(cronSentLogs.length, 0);
 
     console.log('✅ Auto-provisión Admin invisible, deep-link /start CODIGO, Cron dry-run, diagnóstico Webhook y rate limit pasaron');
+
+    // 15. Paquetes comerciales (Pack Personal, Pack Negocio, Suite Completa): precios, candados API, bot y cambio desde Admin
+    const pkgCatalog = getPackageCatalog();
+    assert.ok(pkgCatalog.personal && pkgCatalog.business && pkgCatalog.full);
+    assert.strictEqual(computeSubscriptionPriceUsd({ tier: 'pro_byok', packageType: 'business', billingCycle: 'monthly' }), 3);
+    assert.strictEqual(computeSubscriptionPriceUsd({ tier: 'pro_managed', packageType: 'full', billingCycle: 'annual' }), 32);
+
+    const statusWithPkgs = await invoke(cronAdminHandler, 'GET', '/api/auth/status');
+    assert.strictEqual(statusWithPkgs.status, 200);
+    assert.ok(JSON.parse(statusWithPkgs.raw).packages.business);
+
+    // Usuario Pack Personal creado por Admin -> bloquea negocio/ventas y módulo emprendimiento
+    const pUserRes = await invoke(cronAdminHandler, 'POST', '/api/admin/users/create', {
+      name: 'Solo Personal',
+      phone: '04148880001',
+      pin: 'Pers*2026',
+      packageType: 'personal',
+      planTier: 'basic',
+      activeDays: 30
+    }, autoAdmHeaders);
+    assert.strictEqual(pUserRes.status, 200);
+    const pUser = JSON.parse(pUserRes.raw).user;
+    assert.strictEqual(pUser.packageType, 'personal');
+
+    const pLoginRes = await invoke(cronAdminHandler, 'POST', '/api/auth/login', {
+      identifier: '04148880001',
+      pin: 'Pers*2026'
+    });
+    assert.strictEqual(pLoginRes.status, 200);
+    const pHeaders = { Authorization: `Bearer ${JSON.parse(pLoginRes.raw).token}` };
+
+    const pStateRes = await invoke(cronAdminHandler, 'GET', '/api/state', null, pHeaders);
+    assert.strictEqual(pStateRes.status, 200);
+    const pStateData = JSON.parse(pStateRes.raw);
+    assert.strictEqual(pStateData.packageType, 'personal');
+    assert.strictEqual(pStateData.summary.modulesConfig.businessEnabled, false);
+    assert.strictEqual(pStateData.summary.modulesConfig.creditsEnabled, true);
+
+    const pBlockedSale = await invoke(cronAdminHandler, 'POST', '/api/business/sale', {
+      accountId: 'efectivo_usd',
+      amount: 10,
+      inputCurrency: 'USD',
+      paidNow: true,
+      description: 'Helado'
+    }, pHeaders);
+    assert.strictEqual(pBlockedSale.status, 403);
+    assert.strictEqual(JSON.parse(pBlockedSale.raw).code, 'PACKAGE_UPGRADE_REQUIRED');
+
+    const pBlockedMod = await invoke(cronAdminHandler, 'POST', '/api/modules/config', {
+      businessEnabled: true
+    }, pHeaders);
+    assert.strictEqual(pBlockedMod.status, 403);
+    assert.strictEqual(JSON.parse(pBlockedMod.raw).code, 'PACKAGE_UPGRADE_REQUIRED');
+
+    const pBotBlocked = await invoke(cronAdminHandler, 'POST', '/api/bot/command', {
+      text: 'vendi 6$ efectivo 3 helados'
+    }, pHeaders);
+    assert.strictEqual(pBotBlocked.status, 200);
+    assert.ok(JSON.parse(pBotBlocked.raw).reply.includes('Pack Personal'));
+
+    // Usuario Pack Negocio creado por Admin -> bloquea Cashea, Metas y Planificación hogar, pero permite ventas
+    const bUserRes = await invoke(cronAdminHandler, 'POST', '/api/admin/users/create', {
+      name: 'Bodega Express',
+      phone: '04148880002',
+      pin: 'Nego*2026',
+      packageType: 'business',
+      planTier: 'pro_byok',
+      activeDays: 30
+    }, autoAdmHeaders);
+    assert.strictEqual(bUserRes.status, 200);
+    const bLoginRes = await invoke(cronAdminHandler, 'POST', '/api/auth/login', {
+      identifier: '04148880002',
+      pin: 'Nego*2026'
+    });
+    const bHeaders = { Authorization: `Bearer ${JSON.parse(bLoginRes.raw).token}` };
+
+    const bBlockedCashea = await invoke(cronAdminHandler, 'POST', '/api/cashea', {
+      accountId: 'efectivo_usd',
+      description: 'Zapatos',
+      totalUsd: 40,
+      initialUsd: 10,
+      installmentsCount: 3
+    }, bHeaders);
+    assert.strictEqual(bBlockedCashea.status, 403);
+    assert.strictEqual(JSON.parse(bBlockedCashea.raw).code, 'PACKAGE_UPGRADE_REQUIRED');
+
+    const bAllowedSale = await invoke(cronAdminHandler, 'POST', '/api/business/sale', {
+      accountId: 'efectivo_usd',
+      amount: 15,
+      inputCurrency: 'USD',
+      paidNow: true,
+      description: 'Combo café'
+    }, bHeaders);
+    assert.strictEqual(bAllowedSale.status, 200);
+    assert.strictEqual(JSON.parse(bAllowedSale.raw).summary.accounts.find(a => a.id === 'efectivo_usd').balance, 15);
+
+    // Inventario corto en Pack Negocio (y bloqueado en Pack Personal)
+    const pBlockedProd = await invoke(cronAdminHandler, 'POST', '/api/business/products/save', {
+      name: 'Refresco',
+      costUsd: 1,
+      priceUsd: 2,
+      stock: 5
+    }, pHeaders);
+    assert.strictEqual(pBlockedProd.status, 403);
+    assert.strictEqual(JSON.parse(pBlockedProd.raw).code, 'PACKAGE_UPGRADE_REQUIRED');
+
+    const bSaveProd = await invoke(cronAdminHandler, 'POST', '/api/business/products/save', {
+      name: 'Café molido',
+      kind: 'sale',
+      unit: 'paq',
+      costUsd: 3,
+      priceUsd: 5,
+      stock: 2,
+      minStock: 3
+    }, bHeaders);
+    assert.strictEqual(bSaveProd.status, 200);
+    const savedProd = JSON.parse(bSaveProd.raw).summary.products[0];
+    assert.strictEqual(savedProd.isLowStock, true);
+
+    const bBotStock = await invoke(cronAdminHandler, 'POST', '/api/bot/command', { text: '/stock' }, bHeaders);
+    assert.strictEqual(bBotStock.status, 200);
+    assert.ok(JSON.parse(bBotStock.raw).reply.includes('Café molido'));
+
+    const bAutoSale = await invoke(cronAdminHandler, 'POST', '/api/business/sale', {
+      accountId: 'efectivo_usd',
+      productId: savedProd.id,
+      quantity: 1,
+      paidNow: true
+    }, bHeaders);
+    assert.strictEqual(bAutoSale.status, 200);
+    const bAutoSummary = JSON.parse(bAutoSale.raw).summary;
+    assert.strictEqual(bAutoSummary.accounts.find(a => a.id === 'efectivo_usd').balance, 20);
+    assert.strictEqual(bAutoSummary.products[0].stock, 1);
+
+    // Reportar pago para subir de Pack Personal a Suite Completa y aprobar desde Admin
+    const upgPayRes = await invoke(cronAdminHandler, 'POST', '/api/billing/report', {
+      requestedPackage: 'full',
+      requestedTier: 'pro_byok',
+      billingCycle: 'monthly',
+      paymentMethod: 'Binance USDT',
+      reference: 'BIN-FULL-999'
+    }, pHeaders);
+    assert.strictEqual(upgPayRes.status, 200);
+    const upgPay = JSON.parse(upgPayRes.raw).payment;
+    assert.strictEqual(upgPay.requestedPackage, 'full');
+    assert.strictEqual(upgPay.amountUsd, 4);
+
+    const apprUpgRes = await invoke(cronAdminHandler, 'POST', '/api/admin/payments/approve', {
+      requestId: upgPay.id,
+      days: 30
+    }, autoAdmHeaders);
+    assert.strictEqual(apprUpgRes.status, 200);
+    assert.strictEqual(JSON.parse(apprUpgRes.raw).user.packageType, 'full');
+
+    const pUnlockedSale = await invoke(cronAdminHandler, 'POST', '/api/business/sale', {
+      accountId: 'efectivo_usd',
+      amount: 12,
+      inputCurrency: 'USD',
+      paidNow: true,
+      description: 'Venta ya en Suite Completa'
+    }, pHeaders);
+    assert.strictEqual(pUnlockedSale.status, 200);
+
+    console.log('✅ Paquetes comerciales (Personal, Negocio, Completa), precios, candados y upgrade pasaron');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
